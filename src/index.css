@@ -93,8 +93,8 @@ button:disabled { opacity: 0.55; cursor: default; }
   font-size: 19px; padding: 12px 4px; min-height: 56px; font-weight: 700;
   white-space: nowrap; flex-shrink: 0;
 }
-.quiz-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.quiz-progress { font-size: 18px; color: var(--muted); font-weight: 600; }
+.quiz-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.quiz-progress { font-size: 18px; color: var(--muted); font-weight: 600; white-space: nowrap; margin-left: auto; }
 .quiz-dots { display: flex; gap: 6px; margin: 12px 2px 0; }
 .quiz-dot { flex: 1; height: 10px; border-radius: 99px; background: #dbeafe; }
 .quiz-dot.current { background: var(--blue); }
