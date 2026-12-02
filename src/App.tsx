@@ -4,6 +4,7 @@ import type { Question } from './data/types'
 import { QUESTIONS, questionsOfModule } from './data/questions'
 import { loadProgress, recordAnswer, trySyncFromCloud } from './api'
 import type { Progress } from './api'
+import { isSpeechSupported, speakText, stopSpeaking } from './speech'
 
 type View =
   | { name: 'home' }
@@ -176,6 +177,9 @@ export default function App() {
   const [wrongCount, setWrongCount] = useState(0)
   const [praise, setPraise] = useState(PRAISES[0])
   const [optionOrder, setOptionOrder] = useState<number[]>([])
+  // 朗读：浏览器不支持语音合成时不显示按钮
+  const [speechSupported] = useState(() => isSpeechSupported())
+  const [speaking, setSpeaking] = useState(false)
 
   useEffect(() => {
     void trySyncFromCloud().then(() => setProgress(loadProgress()))
@@ -237,6 +241,25 @@ export default function App() {
       setView({ name: 'home' })
     }
   }
+
+  // ---------- 朗读题干：先读故事，再读问题；再点一次停止 ----------
+  function toggleSpeak() {
+    if (!quizQ || view.name !== 'quiz') return
+    if (speaking) {
+      stopSpeaking()
+      setSpeaking(false)
+      return
+    }
+    setSpeaking(true)
+    void speakText(`${quizQ.story} ${quizQ.question}`, () => setSpeaking(false))
+  }
+
+  // 朗读自动停止：换题、离开做题页时都停；组件卸载时也停
+  useEffect(() => {
+    stopSpeaking()
+    setSpeaking(false)
+  }, [view.name, quizQ?.id])
+  useEffect(() => () => stopSpeaking(), [])
 
   // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题
   useEffect(() => {
@@ -622,6 +645,17 @@ export default function App() {
               <span className="level-text">{q.level === 1 ? '入门' : q.level === 2 ? '进阶' : '挑战'}</span>
             </div>
             <h2 className="quiz-title">{q.title}</h2>
+            {speechSupported && (
+              <button
+                type="button"
+                className={'speak-btn' + (speaking ? ' speaking' : '')}
+                onClick={toggleSpeak}
+                aria-label={speaking ? '停止朗读' : '朗读题目'}
+                aria-pressed={speaking}
+              >
+                {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+              </button>
+            )}
             <p className="quiz-story">{q.story}</p>
             <Visual q={q} />
             <p className="quiz-question">{q.question}</p>
