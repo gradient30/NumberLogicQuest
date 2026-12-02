@@ -124,6 +124,9 @@ button:disabled { opacity: 0.55; cursor: default; }
   50% { transform: scale(1.05); box-shadow: 0 0 0 12px rgba(245, 159, 0, 0); }
 }
 
+/* ---- 朗读失败提示：只在失败 / 3 秒未出声时出现，不改按钮本身 ---- */
+.speak-tip { font-size: 15px; color: #b45309; margin: 2px 0 4px; line-height: 1.5; }
+
 .visual-items {
   display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
   background: #f8fbff; border-radius: 22px; padding: 18px 12px; margin: 8px 0;
