@@ -9,8 +9,8 @@
 // 答案一致）；其余 grid 题只做矩形与 start 校验。
 // 2026-12-01 扩题到 400 题：每模块 40 题（Q01-Q40）。
 // 难度分布按模块查表（2026-12-01 审计后星级修正；2026-12-02 P0/P1 修复后 M02、M05 微调）：
-// M01 L1=11 L2=15 L3=14；M02 L1=13 L2=15 L3=12；M05 L1=11 L2=16 L3=13；M06 L1=11 L2=17 L3=12；
-// 其余 6 个模块 L1=12 L2=16 L3=12；总量 L1=118 L2=159 L3=123。
+// M01 L1=11 L2=15 L3=14；M02 L1=13 L2=15 L3=12；M05 L1=12 L2=15 L3=13；M06 L1=11 L2=17 L3=12；
+// 其余 6 个模块 L1=12 L2=16 L3=12；总量 L1=119 L2=158 L3=123。
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -26,7 +26,7 @@ const EXPECTED_LEVELS = {
   2: [13, 15, 12],
   3: [12, 16, 12],
   4: [12, 16, 12],
-  5: [11, 16, 13],
+  5: [12, 15, 13],
   6: [11, 17, 12],
   7: [12, 16, 12],
   8: [12, 16, 12],
@@ -248,7 +248,7 @@ for (const f of readdirSync(dir).filter((x) => /^m\d{2}\.ts$/.test(x))) {
 console.log(`\n总数: ${total} 题（目标 400）`)
 console.log('分模块:', JSON.stringify(perModule))
 if (total !== 400) errors.push(`总数 ${total} ≠ 400`)
-if (totalLevels[1] !== 118 || totalLevels[2] !== 159 || totalLevels[3] !== 123) errors.push(`难度总量应为 L1=118 L2=159 L3=123，实际 L1=${totalLevels[1]} L2=${totalLevels[2]} L3=${totalLevels[3]}`)
+if (totalLevels[1] !== 119 || totalLevels[2] !== 158 || totalLevels[3] !== 123) errors.push(`难度总量应为 L1=119 L2=158 L3=123，实际 L1=${totalLevels[1]} L2=${totalLevels[2]} L3=${totalLevels[3]}`)
 for (let m = 1; m <= 10; m++) if (perModule[m] !== 40) errors.push(`模块 ${m} 为 ${perModule[m] ?? 0} 题`)
 
 if (warnings.length) { console.log('\n⚠️ 警告:'); warnings.forEach((w) => console.log(' - ' + w)) }

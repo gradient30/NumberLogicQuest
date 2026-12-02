@@ -88,6 +88,7 @@ const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><met
 @page { size: A4; margin: 14mm 15mm; @bottom-center { content: "数字探险岛 · 第 " counter(page) " 页"; font-size: 9pt; color: #868e96; } }
 body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:820px;margin:0 auto;padding:16px;line-height:1.6;color:#222}
 h1{font-size:24px;text-align:center} .sub{color:#666;text-align:center}
+.answers-header{display:none}
 .toolbar{text-align:center;margin:16px 0;position:sticky;top:0;background:#fff;padding:10px 0;border-bottom:1px solid #eee}
 .toolbar button{font-size:17px;padding:12px 20px;margin:0 6px;border-radius:12px;border:1px solid #1971c2;background:#1971c2;color:#fff;cursor:pointer}
 .toolbar button.ghost{background:#fff;color:#1971c2}
@@ -123,6 +124,7 @@ h1{font-size:24px;text-align:center} .sub{color:#666;text-align:center}
   .aentry{break-inside:avoid;page-break-inside:avoid;font-size:11pt}
   body[data-print="practice"] .answer-chapter{display:none !important}
   body[data-print="answers"] .practice-header{display:none !important}
+  body[data-print="answers"] .answers-header{display:block !important}
   body[data-print="answers"] .practice-section{display:none !important}
   body[data-print="answers"] .answer-chapter{page-break-before:auto;break-before:auto}
 }
@@ -135,6 +137,10 @@ h1{font-size:24px;text-align:center} .sub{color:#666;text-align:center}
 <p class="sub">5–7岁 · 10个模块 × 40题 · ⭐=5岁 ⭐⭐=5–6岁 ⭐⭐⭐=6–7岁挑战<br>
 姓名：______________ &nbsp; 日期：____年____月____日 &nbsp; 得分：______ / ${total}<br>
 做法：先读小故事，再圈出正确答案（☐ 里打勾），也可以在横线上写答案。答案请见另附的《400题答案卷》。</p></div>
+<div class="answers-header"><h1>🏝️ 数字探险岛 · 400题答案卷</h1>
+<p class="sub">5–7岁 · 10个模块 × 40题 · ⭐=5岁 ⭐⭐=5–6岁 ⭐⭐⭐=6–7岁挑战<br>
+家长专用：孩子做完后再对照，不要提前给孩子看。<br>
+按题号查找答案：每条含正确答案与一句话推理，按 M01–M10 模块顺序排列，对照时请遮住下一条答案。</p></div>
 <div class="practice-section">${practiceBody}</div>
 <div class="answer-chapter"><h1>📋 数字探险岛 · 400题答案卷</h1>
 <p class="sub">家长专用：孩子做完后再对照，不要提前给孩子看。</p>
