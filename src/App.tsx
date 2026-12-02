@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { MODULES, moduleOf } from './data/types'
 import type { Question } from './data/types'
 import { QUESTIONS, questionsOfModule } from './data/questions'
@@ -180,17 +180,6 @@ export default function App() {
   // 朗读：浏览器不支持语音合成时不显示按钮
   const [speechSupported] = useState(() => isSpeechSupported())
   const [speaking, setSpeaking] = useState(false)
-  // 朗读失败 / 3 秒内未开始出声时，在按钮下方给家长一行提示
-  const [speakTip, setSpeakTip] = useState<string | null>(null)
-  const speakTimer = useRef<number | null>(null)
-  const SPEAK_TIP = '没有声音？请检查媒体音量，或在手机设置 → 文字转语音输出里安装中文语音'
-
-  function clearSpeakTimer() {
-    if (speakTimer.current !== null) {
-      window.clearTimeout(speakTimer.current)
-      speakTimer.current = null
-    }
-  }
 
   useEffect(() => {
     void trySyncFromCloud().then(() => setProgress(loadProgress()))
@@ -259,45 +248,18 @@ export default function App() {
     if (speaking) {
       stopSpeaking()
       setSpeaking(false)
-      clearSpeakTimer()
-      setSpeakTip(null)
       return
     }
     setSpeaking(true)
-    setSpeakTip(null)
-    clearSpeakTimer()
-    // 3 秒内还没开始出声，提示家长检查音量/静音/中文语音
-    speakTimer.current = window.setTimeout(() => setSpeakTip(SPEAK_TIP), 3000)
-    void speakText(`${quizQ.story} ${quizQ.question}`, {
-      onDone: () => {
-        clearSpeakTimer()
-        setSpeaking(false)
-      },
-      onStarted: () => {
-        clearSpeakTimer()
-      },
-      onError: () => {
-        clearSpeakTimer()
-        setSpeaking(false)
-        setSpeakTip(SPEAK_TIP)
-      },
-    })
+    void speakText(`${quizQ.story} ${quizQ.question}`, () => setSpeaking(false))
   }
 
   // 朗读自动停止：换题、离开做题页时都停；组件卸载时也停
   useEffect(() => {
     stopSpeaking()
     setSpeaking(false)
-    clearSpeakTimer()
-    setSpeakTip(null)
   }, [view.name, quizQ?.id])
-  useEffect(
-    () => () => {
-      stopSpeaking()
-      clearSpeakTimer()
-    },
-    [],
-  )
+  useEffect(() => () => stopSpeaking(), [])
 
   // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题
   useEffect(() => {
@@ -694,7 +656,6 @@ export default function App() {
                 {speaking ? '⏹️ 停一停' : '🔊 听一听'}
               </button>
             )}
-            {speechSupported && speakTip && <p className="speak-tip">{speakTip}</p>}
             <p className="quiz-story">{q.story}</p>
             <Visual q={q} />
             <p className="quiz-question">{q.question}</p>
