@@ -158,7 +158,7 @@ export const M05: Question[] = [
   {
     id: 'M05-Q12',
     module: 5,
-    level: 1,
+    level: 2,
     title: '剩下的宝石够再分一轮吗',
     story: '小小探险家找到 8 颗宝石，要分给 3 个小伙伴。每人分到 2 颗以后，桌上还剩 2 颗宝石，大家想再轮流分一轮，不知道够不够。',
     visual: { type: 'items', items: ['💎', '💎', '💎', '💎', '💎', '💎', '💎', '💎'] },

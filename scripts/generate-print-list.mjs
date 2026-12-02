@@ -1,7 +1,10 @@
 // 生成 A4 打印清单：node scripts/generate-print-list.mjs [输出路径]
 // 从题库源文件（src/data/m01.ts…m10.ts）直接生成，不手工改清单。
 // 输出一份 HTML：练习卷部分（400 题，选项前是 ☐ 框，题后留答题横线，
-// 不含任何答案标记）+ 文末“家长答案与讲解”章节（400 条答案+一句话推理）。
+// 不含任何答案标记）+ 答案卷章节（400 条答案+一句话推理）。
+// 练习卷与答案卷共用一份 HTML，但卷首不同：练习卷卷首（.practice-header）
+// 只在练习模式出现，答案卷有自己的卷首；打印时按 data-print 只印其中一个
+// 章节，PDF 的 Title 在打印步骤里按模式设 document.title。
 // 顶部有两个打印按钮：点“打印练习卷”只打印练习卷部分；点“打印答案”
 // 只打印答案章节。打印时 @page A4，题目卡片不劈成两半。
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -119,6 +122,7 @@ h1{font-size:24px;text-align:center} .sub{color:#666;text-align:center}
   .popt{font-size:12pt} .aline{font-size:12pt}
   .aentry{break-inside:avoid;page-break-inside:avoid;font-size:11pt}
   body[data-print="practice"] .answer-chapter{display:none !important}
+  body[data-print="answers"] .practice-header{display:none !important}
   body[data-print="answers"] .practice-section{display:none !important}
   body[data-print="answers"] .answer-chapter{page-break-before:auto;break-before:auto}
 }
@@ -127,12 +131,12 @@ h1{font-size:24px;text-align:center} .sub{color:#666;text-align:center}
   <button onclick="document.body.dataset.print='practice';window.print()">🖨️ 打印练习卷</button>
   <button class="ghost" onclick="document.body.dataset.print='answers';window.print()">🖨️ 打印答案</button>
 </div>
-<h1>🏝️ 数字探险岛 · 400题练习卷</h1>
+<div class="practice-header"><h1>🏝️ 数字探险岛 · 400题练习卷</h1>
 <p class="sub">5–7岁 · 10个模块 × 40题 · ⭐=5岁 ⭐⭐=5–6岁 ⭐⭐⭐=6–7岁挑战<br>
 姓名：______________ &nbsp; 日期：____年____月____日 &nbsp; 得分：______ / ${total}<br>
-做法：先读小故事，再圈出正确答案（☐ 里打勾），也可以在横线上写答案。做完请家长用文末“家长答案与讲解”对答案。</p>
+做法：先读小故事，再圈出正确答案（☐ 里打勾），也可以在横线上写答案。答案请见另附的《400题答案卷》。</p></div>
 <div class="practice-section">${practiceBody}</div>
-<div class="answer-chapter"><h1>📋 家长答案与讲解（共 ${total} 题）</h1>
+<div class="answer-chapter"><h1>📋 数字探险岛 · 400题答案卷</h1>
 <p class="sub">家长专用：孩子做完后再对照，不要提前给孩子看。</p>
 ${answerBody}</div>
 <script>
