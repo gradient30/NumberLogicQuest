@@ -14,6 +14,18 @@ type View =
 
 const PRAISES = ['太棒了！🎉', '答对啦，真聪明！⭐', '哇，你真厉害！🌟', '完全正确！👏', '小小数学家！🏅']
 
+// 反馈朗读只读屏幕上已显示的反馈文字；emoji 合成器会读得很怪，先去掉再读。
+function stripEmoji(s: string): string {
+  return s
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function stripDaduiPrefix(explain: string): string {
+  return explain.replace(/^答对[啦了]！/, '')
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr]
   for (let i = a.length - 1; i > 0; i--) {
@@ -174,7 +186,6 @@ export default function App() {
   const [picked, setPicked] = useState<number | null>(null)
   const [solved, setSolved] = useState(false)
   const [showHint, setShowHint] = useState(false)
-  const [wrongCount, setWrongCount] = useState(0)
   const [praise, setPraise] = useState(PRAISES[0])
   const [optionOrder, setOptionOrder] = useState<number[]>([])
   // 朗读：浏览器不支持语音合成时不显示按钮
@@ -198,7 +209,6 @@ export default function App() {
     setPicked(null)
     setSolved(false)
     setShowHint(false)
-    setWrongCount(0)
     setOptionOrder(shuffle(qs[Math.min(index, qs.length - 1)].options.map((_, i) => i)))
   }
 
@@ -223,12 +233,42 @@ export default function App() {
     if (!quizQ || solved || view.name !== 'quiz') return
     setPicked(i)
     if (i === quizQ.answer) {
+      // 64 道题的讲解以“答对”开头（如“答对啦！因为…”），为避免朗读里“答对”重复，
+      // 这种情况下表扬语不再抽“答对啦，真聪明！”，后缀也不再重复“答对啦”。
+      const explainStartsWithDadui = quizQ.explain.startsWith('答对')
+      const praisePool = explainStartsWithDadui
+        ? PRAISES.filter((p) => p !== '答对啦，真聪明！⭐')
+        : PRAISES
+      const newPraise = praisePool[Math.floor(Math.random() * praisePool.length)]
       setSolved(true)
-      setPraise(PRAISES[Math.floor(Math.random() * PRAISES.length)])
+      setPraise(newPraise)
       setProgress(recordAnswer(quizQ.id, quizQ.module, true))
+      // 反馈自动朗读：与题目朗读共用 speaking 状态与 speakText（同一语速音调）；
+      // speakText 开头先 cancel，正在读的题目会被先停掉，不重叠。
+      // 读的就是屏幕反馈区文字：表扬语 + 讲解 + “答对啦，加 1 颗星星”
+      // （讲解以“答对”开头时后缀只读“加 1 颗星星”，“答对”只出现一次）。
+      if (speechSupported) {
+        setSpeaking(true)
+        void speakText(
+          `${stripEmoji(newPraise)} ${quizQ.explain} ${explainStartsWithDadui ? '加 1 颗星星' : '答对啦，加 1 颗星星'}`,
+          () => setSpeaking(false),
+        )
+      }
     } else {
-      setWrongCount((c) => c + 1)
+      // 答错即揭示答案：该题结束（solved=true），不再重试；反馈区显示正确答案与讲解，
+      // hint 是为重试服务的，揭示后不再显示。
+      setSolved(true)
       setProgress(recordAnswer(quizQ.id, quizQ.module, false))
+      // 读的就是屏幕反馈区文字：答错了 + 正确答案 + 去前缀后的讲解（显示与朗读同一份文本）。
+      // 注意：这里不套 stripEmoji——正确答案本身可能是 emoji（如 ⭕），去掉它会把答案读空；
+      // 讲解经核对不含 emoji（400 题 0 处），所以整句直接读。
+      if (speechSupported) {
+        setSpeaking(true)
+        void speakText(
+          `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。${stripDaduiPrefix(quizQ.explain)}`,
+          () => setSpeaking(false),
+        )
+      }
     }
   }
 
@@ -683,16 +723,14 @@ export default function App() {
               })}
             </div>
 
-            {picked !== null && !solved && (
+            {solved && picked !== null && picked !== q.answer && (
               <div className="feedback wrong-box">
-                😅 再想一想，你可以的！
-                {wrongCount >= 1 && (
-                  <div className="hint-line">💡 提示：{q.hint}</div>
-                )}
+                <div>❌ 答错了，正确答案是 {q.options[q.answer]}</div>
+                <div className="explain">{stripDaduiPrefix(q.explain)}</div>
               </div>
             )}
 
-            {solved && (
+            {solved && picked === q.answer && (
               <div className="feedback correct-box pop">
                 <div className="praise">{praise}</div>
                 <div className="explain">{q.explain}</div>
