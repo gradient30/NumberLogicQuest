@@ -80,6 +80,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .module-progress { display: flex; justify-content: space-between; font-size: 16px; color: var(--muted); margin-top: 10px; }
 .mini-bar { height: 10px; background: #e9f2fb; border-radius: 99px; margin-top: 10px; overflow: hidden; }
 .mini-bar div { height: 100%; border-radius: 99px; }
+.module-hint { display: block; margin-top: 8px; font-size: 15px; font-weight: 700; color: #1971c2; line-height: 1.5; }
 
 .parent-link {
   width: 100%; margin-top: 10px; background: #fff7e6; border-color: #ffe1a8;

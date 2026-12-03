@@ -2,17 +2,39 @@ import { useEffect, useMemo, useState } from 'react'
 import { MODULES, moduleOf } from './data/types'
 import type { Question } from './data/types'
 import { QUESTIONS, questionsOfModule } from './data/questions'
+import { PRACTICE_ROOM } from './data/practiceRoom'
 import { loadProgress, recordAnswer, trySyncFromCloud } from './api'
 import type { Progress } from './api'
+import {
+  loadPracticeProgress,
+  recordPracticeAnswer,
+  recordPracticeGroup,
+} from './api'
+import type { PracticeProgress } from './api'
 import { isSpeechSupported, speakText, stopSpeaking } from './speech'
 
 type View =
   | { name: 'home' }
   | { name: 'quiz'; module: number; index: number }
+  | { name: 'practice' }
+  | { name: 'practice-quiz'; group: number }
   | { name: 'parent' }
   | { name: 'print' }
 
-const PRAISES = ['太棒了！🎉', '答对啦，真聪明！⭐', '哇，你真厉害！🌟', '完全正确！👏', '小小数学家！🏅']
+// ---------- 练功房：五组各 12 题（PRACTICE_ROOM 顺序切片），不计入 400 题 ----------
+const PRACTICE_GROUPS = [
+  { group: 1, name: '补数对', emoji: '🧩', color: '#9775fa', method: '凑成 10', doneText: '补数对练熟了，接着练拆数。' },
+  { group: 2, name: '拆数', emoji: '✂️', color: '#4dabf7', method: '为凑十、破十拆数', doneText: '拆数会了，凑十法和破十法就顺了。' },
+  { group: 3, name: '凑十口算', emoji: '➕', color: '#ff922b', method: '凑十法', doneText: '凑十法练熟了，加法进岛更顺。' },
+  { group: 4, name: '破十口算', emoji: '➖', color: '#f783ac', method: '破十法', doneText: '破十法练熟了，接着练两位数进位退位。' },
+  { group: 5, name: '两位数进位/退位过渡', emoji: '🔢', color: '#ff6b6b', method: '凑十法 / 破十法', doneText: '两位数进位退位也练熟了，可以去第 9 岛了。' },
+]
+
+function practiceQuestionsOfGroup(group: number): Question[] {
+  return PRACTICE_ROOM.slice((group - 1) * 12, group * 12)
+}
+
+const PRAISES = ['答对了。', '正确。', '算对了。', '对了。']
 
 // 反馈朗读只读屏幕上已显示的反馈文字；emoji 合成器会读得很怪，先去掉再读。
 function stripEmoji(s: string): string {
@@ -179,6 +201,18 @@ function ProgressRing({ done, total }: { done: number; total: number }) {
 export default function App() {
   const [view, setView] = useState<View>({ name: 'home' })
   const [progress, setProgress] = useState<Progress>(() => loadProgress())
+  // 练功房进度：单独的 localStorage 键，只存本地，不走 D1 同步（见 api.ts 注释）。
+  const [practiceProgress, setPracticeProgress] = useState<PracticeProgress>(() =>
+    loadPracticeProgress(),
+  )
+  // 练功房做题轮次状态（只在内存里：一轮 12 道首答 + 答错题回末尾重练一次）。
+  const [practiceQueue, setPracticeQueue] = useState<string[]>([])
+  const [practicePos, setPracticePos] = useState(0)
+  const [practiceRound, setPracticeRound] = useState<Record<string, boolean>>({})
+  const [practiceRetried, setPracticeRetried] = useState<Set<string>>(new Set())
+  const [practiceResult, setPracticeResult] = useState<{ group: number; correct: number } | null>(
+    null,
+  )
   // 打印练习状态
   const [printModules, setPrintModules] = useState<number[]>(MODULES.map((m) => m.id))
   const [printMode, setPrintMode] = useState<'practice' | 'answer'>('practice')
@@ -203,6 +237,40 @@ export default function App() {
   const answeredCount = Object.keys(progress.answered).length
   const correctCount = Object.values(progress.answered).filter((r) => r.correct).length
 
+  // 练功房汇总：已练完组数（各组一轮 ≥10/12）与 60 题答对数（按最新记录计）。
+  const practiceDoneCount = PRACTICE_GROUPS.filter(
+    (g) => practiceProgress.groups[g.group]?.done,
+  ).length
+  const practiceCorrectTotal = PRACTICE_ROOM.filter(
+    (q) => practiceProgress.answered[q.id]?.correct,
+  ).length
+  const practiceAllDone = practiceDoneCount === PRACTICE_GROUPS.length
+  function practiceGroupCorrect(group: number): number {
+    return practiceQuestionsOfGroup(group).filter(
+      (q) => practiceProgress.answered[q.id]?.correct,
+    ).length
+  }
+
+  function openPracticeGroup(group: number) {
+    const qs = practiceQuestionsOfGroup(group)
+    setPracticeQueue(qs.map((q) => q.id))
+    setPracticePos(0)
+    setPracticeRound({})
+    setPracticeRetried(new Set())
+    setPracticeResult(null)
+    setPicked(null)
+    setSolved(false)
+    setShowHint(false)
+    setOptionOrder(shuffle(qs[0].options.map((_, i) => i)))
+    setView({ name: 'practice-quiz', group })
+  }
+
+  function openM09() {
+    const qs = questionsOfModule(9)
+    const idx = qs.findIndex((q) => !progress.answered[q.id])
+    openQuiz(9, idx === -1 ? 0 : idx)
+  }
+
   function openQuiz(module: number, index: number) {
     const qs = questionsOfModule(module)
     setView({ name: 'quiz', module, index: Math.min(index, qs.length - 1) })
@@ -224,44 +292,62 @@ export default function App() {
   const today = nextUnanswered()
 
   // ---------- 做题页共享逻辑（放顶层，供键盘操作复用） ----------
+  // 岛内题与练功房题共用同一套做题页：quizQ 按视图取题，语音/提示/反馈逻辑相同，
+  // 区别只在记录去向（岛：recordAnswer，含星星与云端同步；练功房：只写本地，无星星）。
   const quizQ: Question | null =
     view.name === 'quiz'
       ? questionsOfModule(view.module)[Math.min(view.index, questionsOfModule(view.module).length - 1)]
-      : null
+      : view.name === 'practice-quiz'
+        ? (PRACTICE_ROOM.find((q) => q.id === practiceQueue[practicePos]) ?? null)
+        : null
 
   function pickOption(i: number) {
-    if (!quizQ || solved || view.name !== 'quiz') return
+    if (!quizQ || solved || (view.name !== 'quiz' && view.name !== 'practice-quiz')) return
+    const isPractice = view.name === 'practice-quiz'
     setPicked(i)
     if (i === quizQ.answer) {
-      // 64 道题的讲解以“答对”开头（如“答对啦！因为…”），为避免朗读里“答对”重复，
-      // 这种情况下表扬语不再抽“答对啦，真聪明！”，后缀也不再重复“答对啦”。
-      const explainStartsWithDadui = quizQ.explain.startsWith('答对')
-      const praisePool = explainStartsWithDadui
-        ? PRAISES.filter((p) => p !== '答对啦，真聪明！⭐')
-        : PRAISES
-      const newPraise = praisePool[Math.floor(Math.random() * praisePool.length)]
+      // 新版讲解不以“答对”开头，表扬语直接从中性 PRAISES 里抽，不再过滤；
+      // 朗读后缀与显示行统一为中性“加 1 颗星星”（练功房不设星星，不读不显示后缀）。
+      const newPraise = PRAISES[Math.floor(Math.random() * PRAISES.length)]
       setSolved(true)
       setPraise(newPraise)
-      setProgress(recordAnswer(quizQ.id, quizQ.module, true))
+      if (isPractice) {
+        setPracticeRound((prev) => ({ ...prev, [quizQ.id]: true }))
+        setPracticeProgress(recordPracticeAnswer(quizQ.id, true))
+      } else {
+        setProgress(recordAnswer(quizQ.id, quizQ.module, true))
+      }
       // 反馈自动朗读：与题目朗读共用 speaking 状态与 speakText（同一语速音调）；
       // speakText 开头先 cancel，正在读的题目会被先停掉，不重叠。
-      // 读的就是屏幕反馈区文字：表扬语 + 讲解 + “答对啦，加 1 颗星星”
-      // （讲解以“答对”开头时后缀只读“加 1 颗星星”，“答对”只出现一次）。
+      // 读的就是屏幕反馈区文字：表扬语 + 讲解（+ 岛内“加 1 颗星星”）。
       if (speechSupported) {
         setSpeaking(true)
         void speakText(
-          `${stripEmoji(newPraise)} ${quizQ.explain} ${explainStartsWithDadui ? '加 1 颗星星' : '答对啦，加 1 颗星星'}`,
+          isPractice
+            ? `${stripEmoji(newPraise)} ${quizQ.explain}`
+            : `${stripEmoji(newPraise)} ${quizQ.explain} 加 1 颗星星`,
           () => setSpeaking(false),
         )
       }
     } else {
       // 答错即揭示答案：该题结束（solved=true），不再重试；反馈区显示正确答案与讲解，
       // hint 是为重试服务的，揭示后不再显示。
+      // 练功房例外：答错的题自动回到组内末尾重练一次（只重练一次），重练答对即计为该题答对。
       setSolved(true)
-      setProgress(recordAnswer(quizQ.id, quizQ.module, false))
+      if (isPractice) {
+        setPracticeRound((prev) => ({ ...prev, [quizQ.id]: false }))
+        setPracticeProgress(recordPracticeAnswer(quizQ.id, false))
+        if (!practiceRetried.has(quizQ.id)) {
+          setPracticeRetried((prev) => new Set(prev).add(quizQ.id))
+          setPracticeQueue((prev) => [...prev, quizQ.id])
+        }
+      } else {
+        setProgress(recordAnswer(quizQ.id, quizQ.module, false))
+      }
       // 读的就是屏幕反馈区文字：答错了 + 正确答案 + 去前缀后的讲解（显示与朗读同一份文本）。
       // 注意：这里不套 stripEmoji——正确答案本身可能是 emoji（如 ⭕），去掉它会把答案读空；
       // 讲解经核对不含 emoji（400 题 0 处），所以整句直接读。
+      // stripDaduiPrefix 是安全兜底：新版讲解不以“答对”开头，正常情况下不触发。
       if (speechSupported) {
         setSpeaking(true)
         void speakText(
@@ -273,18 +359,36 @@ export default function App() {
   }
 
   function goNextQuiz() {
-    if (view.name !== 'quiz') return
-    const qs = questionsOfModule(view.module)
-    if (view.index + 1 < qs.length) {
-      openQuiz(view.module, view.index + 1)
-    } else {
-      setView({ name: 'home' })
+    if (view.name === 'quiz') {
+      const qs = questionsOfModule(view.module)
+      if (view.index + 1 < qs.length) {
+        openQuiz(view.module, view.index + 1)
+      } else {
+        setView({ name: 'home' })
+      }
+      return
     }
+    if (view.name !== 'practice-quiz' || practiceResult) return
+    if (practicePos + 1 < practiceQueue.length) {
+      const nextQ = PRACTICE_ROOM.find((q) => q.id === practiceQueue[practicePos + 1])
+      if (!nextQ) return
+      setPracticePos(practicePos + 1)
+      setPicked(null)
+      setSolved(false)
+      setShowHint(false)
+      setOptionOrder(shuffle(nextQ.options.map((_, i) => i)))
+      return
+    }
+    // 一轮结束：按 12 题计答对数（重练答对即计为该题答对），≥10/12 为练完。
+    const groupQs = practiceQuestionsOfGroup(view.group)
+    const correct = groupQs.filter((q) => practiceRound[q.id]).length
+    setPracticeProgress(recordPracticeGroup(view.group, correct))
+    setPracticeResult({ group: view.group, correct })
   }
 
   // ---------- 朗读题干：先读故事，再读问题；再点一次停止 ----------
   function toggleSpeak() {
-    if (!quizQ || view.name !== 'quiz') return
+    if (!quizQ || (view.name !== 'quiz' && view.name !== 'practice-quiz')) return
     if (speaking) {
       stopSpeaking()
       setSpeaking(false)
@@ -301,9 +405,9 @@ export default function App() {
   }, [view.name, quizQ?.id])
   useEffect(() => () => stopSpeaking(), [])
 
-  // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题
+  // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题（仅岛内；练功房按队列顺序练，不跳题）
   useEffect(() => {
-    if (view.name !== 'quiz' || !quizQ) return
+    if ((view.name !== 'quiz' && view.name !== 'practice-quiz') || !quizQ) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const k = e.key.toLowerCase()
@@ -321,10 +425,10 @@ export default function App() {
         goNextQuiz()
       } else if (k === 'h' && !solved) {
         setShowHint(true)
-      } else if (k === 'arrowright') {
+      } else if (k === 'arrowright' && view.name === 'quiz') {
         const qs = questionsOfModule(view.module)
         if (view.index + 1 < qs.length) openQuiz(view.module, view.index + 1)
-      } else if (k === 'arrowleft') {
+      } else if (k === 'arrowleft' && view.name === 'quiz') {
         if (view.index > 0) openQuiz(view.module, view.index - 1)
       }
     }
@@ -340,7 +444,7 @@ export default function App() {
         <header className="hero">
           <div className="hero-emoji">🏝️🔢</div>
           <h1>数字探险岛</h1>
-          <p className="hero-sub">5–7 岁小小数学家的 400 道探险任务</p>
+          <p className="hero-sub">5–7 岁孩子的 400 道探险任务</p>
           <p className="hero-date">{todayStr()}</p>
         </header>
 
@@ -379,6 +483,39 @@ export default function App() {
           )}
         </div>
 
+        <div className="card practice-card">
+          <h2>🔧 先练方法</h2>
+          <p className="muted">练功房：凑十法和破十法，先练熟再进岛</p>
+          <p className="muted">建议顺序：补数 → 拆数 → 凑十 → 破十 → 两位数进位退位</p>
+          {practiceAllDone ? (
+            <p className="big-line">🎉 方法练完了，去第 9 岛试试。</p>
+          ) : (
+            <p className="big-line">
+              已练完 <b>{practiceDoneCount}</b>/5 组 · 答对 <b>{practiceCorrectTotal}</b>/60 题
+            </p>
+          )}
+          {PRACTICE_GROUPS.map((g) => {
+            const correct = practiceGroupCorrect(g.group)
+            const done = practiceProgress.groups[g.group]?.done
+            return (
+              <div key={g.group} className="rate-row">
+                <span className="rate-name">
+                  {g.emoji} {g.name}
+                </span>
+                <div className="rate-bar">
+                  <div style={{ width: `${(correct / 12) * 100}%`, background: g.color }} />
+                </div>
+                <span className="rate-num">
+                  {done ? '✅ 已练完' : `${correct}/12 题`}
+                </span>
+              </div>
+            )
+          })}
+          <button className="primary" onClick={() => setView({ name: 'practice' })}>
+            进练功房 ▶
+          </button>
+        </div>
+
         <h2 className="section-title">🗺️ 探险地图 · 10 个岛屿</h2>
         <div className="module-grid">
           {MODULES.map((m) => {
@@ -401,6 +538,21 @@ export default function App() {
                   </span>
                   <span>⭐ {stars}</span>
                 </div>
+                {m.id === 9 && (
+                  <span
+                    className="module-hint"
+                    onClick={
+                      practiceAllDone
+                        ? undefined
+                        : (e) => {
+                            e.stopPropagation()
+                            setView({ name: 'practice' })
+                          }
+                    }
+                  >
+                    {practiceAllDone ? '✅ 方法已练，直接进岛。' : '进岛前建议先练方法：凑十法、破十法'}
+                  </span>
+                )}
                 <div className="mini-bar">
                   <div style={{ width: `${(done / qs.length) * 100}%`, background: m.color }} />
                 </div>
@@ -415,6 +567,70 @@ export default function App() {
         <button className="parent-link" onClick={() => setView({ name: 'print' })}>
           🖨️ 打印练习卷（A4）：纸上圈答案、写答案 →
         </button>
+      </div>
+    )
+  }
+
+  // ---------- 练功房：五组列表（可任意点选、跳组） ----------
+  if (view.name === 'practice') {
+    return (
+      <div className="app">
+        <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <header className="page-header">
+          <button className="back" onClick={() => setView({ name: 'home' })}>
+            ← 回首页
+          </button>
+          <h1>🔧 练功房 · 先练方法</h1>
+          <p className="muted">
+            凑十法和破十法，先练熟再进岛。建议顺序：补数 → 拆数 → 凑十 → 破十 → 两位数进位退位；
+            五组可以任意点选、跳组练。每组一轮 12 题，答对 10 题以上算练完，答错的题会回到组内末尾重练一次。
+          </p>
+        </header>
+
+        {practiceAllDone && (
+          <div className="card">
+            <p className="big-line">🎉 方法练完了，去第 9 岛试试。</p>
+            <button className="primary" onClick={openM09}>
+              去第 9 岛试试 ▶
+            </button>
+          </div>
+        )}
+
+        <div className="module-grid">
+          {PRACTICE_GROUPS.map((g) => {
+            const correct = practiceGroupCorrect(g.group)
+            const done = practiceProgress.groups[g.group]?.done
+            return (
+              <button
+                key={g.group}
+                className="module-card"
+                style={{ borderTopColor: g.color }}
+                onClick={() => openPracticeGroup(g.group)}
+              >
+                <div className="module-emoji">{g.emoji}</div>
+                <div className="module-name">
+                  第 {g.group} 组 · {g.name}
+                </div>
+                <div className="module-desc">{g.method} · 12 题</div>
+                <div className="module-progress">
+                  <span>{done ? '✅ 已练完' : `答对 ${correct}/12 题`}</span>
+                  <span>{done ? '▶ 再练一遍' : '▶ 开始练'}</span>
+                </div>
+                <div className="mini-bar">
+                  <div style={{ width: `${(correct / 12) * 100}%`, background: g.color }} />
+                </div>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="card">
+          <h2>📊 练功房进度</h2>
+          <p className="big-line">
+            练功房：已练完 <b>{practiceDoneCount}</b>/5 组（答对 <b>{practiceCorrectTotal}</b>/60 题）
+          </p>
+          <p className="muted">练功房进度只保存在本机，不计入 400 题，也不上传云端。</p>
+        </div>
       </div>
     )
   }
@@ -459,6 +675,29 @@ export default function App() {
             </p>
           )}
           {!weakest && <p className="muted">还没有做题记录，先陪孩子玩几道题吧。</p>}
+        </div>
+
+        <div className="card">
+          <h2>🔧 练功房</h2>
+          <p className="big-line">
+            练功房：已练完 <b>{practiceDoneCount}</b>/5 组（答对 <b>{practiceCorrectTotal}</b>/60 题）
+          </p>
+          {PRACTICE_GROUPS.map((g) => {
+            const correct = practiceGroupCorrect(g.group)
+            const done = practiceProgress.groups[g.group]?.done
+            return (
+              <div key={g.group} className="rate-row">
+                <span className="rate-name">
+                  {g.emoji} {g.name}
+                </span>
+                <div className="rate-bar">
+                  <div style={{ width: `${(correct / 12) * 100}%`, background: g.color }} />
+                </div>
+                <span className="rate-num">{done ? '已练完' : `${correct}/12`}</span>
+              </div>
+            )
+          })}
+          <p className="muted">练功房进度只保存在本机，不计入 400 题。</p>
         </div>
 
         <div className="card">
@@ -640,25 +879,34 @@ export default function App() {
     )
   }
 
-  // ---------- 做题页 ----------
-  // 前面 home / parent 已 early return；这里显式收窄，满足 TS。
-  if (view.name !== 'quiz') return null
-  const quizModule = view.module
-  const quizIndex = view.index
-  const qs = questionsOfModule(quizModule)
+  // ---------- 做题页（岛内与练功房共用同一套组件与语音） ----------
+  // 前面 home / practice / parent 已 early return；这里显式收窄，满足 TS。
+  if (view.name !== 'quiz' && view.name !== 'practice-quiz') return null
+  const isPracticeQuiz = view.name === 'practice-quiz'
+  const quizModule = view.name === 'quiz' ? view.module : 0
+  const quizIndex = view.name === 'quiz' ? view.index : practicePos
+  const qs = view.name === 'quiz'
+    ? questionsOfModule(quizModule)
+    : practiceQueue.map((id) => PRACTICE_ROOM.find((x) => x.id === id)!)
   const q = qs[quizIndex]
-  const meta = moduleOf(q)
+  const meta = view.name === 'quiz' ? moduleOf(q) : null
   const order = optionOrder.length === q.options.length ? optionOrder : q.options.map((_, i) => i)
+  const practiceGroupMeta = isPracticeQuiz
+    ? PRACTICE_GROUPS[(view.name === 'practice-quiz' ? view.group : 1) - 1]
+    : null
+  const isLastPractice = isPracticeQuiz && practicePos + 1 >= practiceQueue.length
 
   return (
     <div className="app">
       <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
       <header className="quiz-header">
-        <button className="back" onClick={() => setView({ name: 'home' })}>
-          ← 岛屿地图
+        <button className="back" onClick={() => setView(isPracticeQuiz ? { name: 'practice' } : { name: 'home' })}>
+          ← {isPracticeQuiz ? '练功房' : '岛屿地图'}
         </button>
         <span className="quiz-progress">
-          {meta.emoji} {meta.name} · 第 {quizIndex + 1}/{qs.length} 题
+          {isPracticeQuiz && practiceGroupMeta
+            ? `🔧 练功房 · 第 ${practiceGroupMeta.group} 组 ${practiceGroupMeta.name} · 第 ${practicePos + 1}/${practiceQueue.length} 题`
+            : `${meta?.emoji} ${meta?.name} · 第 ${quizIndex + 1}/${qs.length} 题`}
         </span>
       </header>
 
@@ -669,14 +917,46 @@ export default function App() {
             className={
               'quiz-dot' +
               (i === quizIndex ? ' current' : '') +
-              (progress.answered[item.id]?.correct ? ' done' : '')
+              ((isPracticeQuiz ? practiceRound[item.id] : progress.answered[item.id]?.correct)
+                ? ' done'
+                : '')
             }
           />
         ))}
       </div>
 
-      <p className="kbd-hint">⌨️ 键盘操作：按 1–4 或 A–D 选答案 · Enter 下一题 · H 看提示 · ← → 换题</p>
+      {!isPracticeQuiz && (
+        <p className="kbd-hint">⌨️ 键盘操作：按 1–4 或 A–D 选答案 · Enter 下一题 · H 看提示 · ← → 换题</p>
+      )}
 
+      {isPracticeQuiz && practiceResult ? (
+        <div className="card quiz-card">
+          <h2 className="quiz-title">
+            {practiceResult.correct >= 10
+              ? `🎉 第 ${practiceResult.group} 组练完啦！`
+              : `第 ${practiceResult.group} 组还没练完`}
+          </h2>
+          <p className="quiz-story">
+            答对 {practiceResult.correct}/12 题
+            {practiceResult.correct >= 10 ? '，达到练完标准（10 题以上）。' : '，还差一点，答对 10 题以上才算练完。'}
+          </p>
+          {practiceResult.correct >= 10 && practiceGroupMeta && (
+            <p className="quiz-question">{practiceGroupMeta.doneText}</p>
+          )}
+          {practiceResult.correct < 10 && <p className="quiz-question">再练一遍吧。</p>}
+          {practiceResult.correct >= 10 && (
+            <button className="primary" onClick={openM09}>
+              去第 9 岛试试 ▶
+            </button>
+          )}
+          <button className="primary" onClick={() => openPracticeGroup(practiceResult.group)} style={{ marginTop: 12 }}>
+            再练一遍
+          </button>
+          <button className="parent-link" onClick={() => setView({ name: 'practice' })}>
+            回练功房 →
+          </button>
+        </div>
+      ) : (
       <div className="card quiz-card">
         <div className="quiz-layout">
           <div className="quiz-main">
@@ -734,7 +1014,7 @@ export default function App() {
               <div className="feedback correct-box pop">
                 <div className="praise">{praise}</div>
                 <div className="explain">{q.explain}</div>
-                <div className="stars-earned">⭐ 答对啦！+1 颗星星</div>
+                {!isPracticeQuiz && <div className="stars-earned">⭐ 加 1 颗星星</div>}
               </div>
             )}
 
@@ -747,12 +1027,19 @@ export default function App() {
 
             {solved && (
               <button className="primary" onClick={goNextQuiz}>
-                {quizIndex + 1 < qs.length ? '下一题 ▶' : '回到岛屿地图 🏝️'}
+                {isPracticeQuiz
+                  ? isLastPractice
+                    ? '完成本组 ▶'
+                    : '下一题 ▶'
+                  : quizIndex + 1 < qs.length
+                    ? '下一题 ▶'
+                    : '回到岛屿地图 🏝️'}
               </button>
             )}
           </div>
         </div>
       </div>
+      )}
     </div>
   )
 }

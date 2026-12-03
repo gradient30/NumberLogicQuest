@@ -85,7 +85,66 @@ export function recordAnswer(qid: string, module: number, correct: boolean): Pro
   return p
 }
 
-// 首次打开时尝试从云端拉取一次（失败静默，本地数据为准、不覆盖本地）。
+// ---------- 练功房进度：单独的 localStorage 键，只存本地，不走 D1 同步 ----------
+// 决定（2026-12-03）：岛的 /api/progress 同步按 questionId 合并进岛进度，
+// PR-Q* 一旦同步会污染 400 题计数；练功房进度只存本机，不上传、不拉取。
+// 结构复用 Progress 的 answered 记录（questionId -> 最新一次记录），另加 groups
+// （每组一轮的练完结果）；不设星星（练功房不设星星奖励），故无 stars 字段。
+export interface PracticeGroupResult {
+  done: boolean // 该组一轮答对 ≥10/12 题即练完
+  correct: number // 该组最近一轮答对题数（12 题计）
+}
+
+export interface PracticeProgress {
+  answered: Record<string, AnswerRecord> // PR-Q01..PR-Q60 -> 最新一次记录
+  groups: Record<number, PracticeGroupResult> // 组号 1-5 -> 最近一轮结果
+  lastPlayedAt: string | null
+}
+
+const PRACTICE_KEY = 'number-logic-quest-practice-v1'
+
+export function emptyPracticeProgress(): PracticeProgress {
+  return { answered: {}, groups: {}, lastPlayedAt: null }
+}
+
+export function loadPracticeProgress(): PracticeProgress {
+  try {
+    const raw = localStorage.getItem(PRACTICE_KEY)
+    if (!raw) return emptyPracticeProgress()
+    const p = JSON.parse(raw) as PracticeProgress
+    if (!p || typeof p !== 'object' || !p.answered || !p.groups) return emptyPracticeProgress()
+    return p
+  } catch {
+    return emptyPracticeProgress()
+  }
+}
+
+export function savePracticeProgress(p: PracticeProgress): void {
+  try {
+    localStorage.setItem(PRACTICE_KEY, JSON.stringify(p))
+  } catch {
+    // 存储满了或不可用：忽略，页面继续可用
+  }
+}
+
+// 记录练功房一次答题：只写本地，不同步云端（见本节顶部的决定）。
+export function recordPracticeAnswer(qid: string, correct: boolean): PracticeProgress {
+  const p = loadPracticeProgress()
+  const now = new Date().toISOString()
+  p.answered[qid] = { questionId: qid, module: 0, correct, answeredAt: now }
+  p.lastPlayedAt = now
+  savePracticeProgress(p)
+  return p
+}
+
+// 记录一组一轮的结果：correct 为该轮 12 题计答对数，≥10 即 done。
+export function recordPracticeGroup(group: number, correct: number): PracticeProgress {
+  const p = loadPracticeProgress()
+  p.groups[group] = { done: correct >= 10, correct }
+  p.lastPlayedAt = new Date().toISOString()
+  savePracticeProgress(p)
+  return p
+}
 export async function trySyncFromCloud(): Promise<void> {
   try {
     const res = await fetch(`/api/progress?device_id=${encodeURIComponent(getDeviceId())}`)

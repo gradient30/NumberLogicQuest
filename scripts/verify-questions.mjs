@@ -1,6 +1,6 @@
 // 题库自查脚本：node scripts/verify-questions.mjs
 // 检查：总数/分模块数、id 连续、难度分布、answer 下标合法、options 不重复、
-// sequence 只有一个 '？'、story 2-3 句、explain 含“因为…所以…”、
+// sequence 只有一个 '？'、story 恰好 1 句、explain 含“因为…所以…”、
 // hint 不含正确答案原文（中文数字泄露靠人工逐题核对）。
 // grid 格子表（2026-11-30 新增）：rows 非空矩形、每格非空字符串、
 // start 为 null 或界内 [行,列]、起点格为 🧭；移动题做路径验算
@@ -8,9 +8,12 @@
 // 落点 emoji 须与答案选项的 emoji 一致，或落点行列须与“第 X 行第 Y 列”
 // 答案一致）；其余 grid 题只做矩形与 start 校验。
 // 2026-12-01 扩题到 400 题：每模块 40 题（Q01-Q40）。
-// 难度分布按模块查表（2026-12-01 审计后星级修正；2026-12-02 P0/P1 修复后 M02、M05 微调）：
-// M01 L1=11 L2=15 L3=14；M02 L1=13 L2=15 L3=12；M05 L1=12 L2=15 L3=13；M06 L1=11 L2=17 L3=12；
-// 其余 6 个模块 L1=12 L2=16 L3=12；总量 L1=119 L2=158 L3=123。
+// 难度分布按模块查表（2026-12-01 审计后星级修正；2026-12-02 P0/P1 修复后 M02、M05 微调；
+// 2026-12-03 难度上调修稿后重定星级）：
+// M01 L1=14 L2=15 L3=11；M02 L1=14 L2=15 L3=11；M03 L1=13 L2=16 L3=11；
+// M04 L1=13 L2=15 L3=12；M05 L1=13 L2=15 L3=12；M06 L1=11 L2=17 L3=12；
+// M07 L1=10 L2=20 L3=10；M08 L1=16 L2=12 L3=12；M09 L1=12 L2=16 L3=12；
+// M10 L1=12 L2=15 L3=13；总量 L1=128 L2=156 L3=116。
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -22,16 +25,16 @@ let total = 0
 const perModule = {}
 // 每模块期望难度分布 [L1, L2, L3]（星级按题目内容定，位置不再决定星级）
 const EXPECTED_LEVELS = {
-  1: [11, 15, 14],
-  2: [13, 15, 12],
-  3: [12, 16, 12],
-  4: [12, 16, 12],
-  5: [12, 15, 13],
+  1: [14, 15, 11],
+  2: [14, 15, 11],
+  3: [13, 16, 11],
+  4: [13, 15, 12],
+  5: [13, 15, 12],
   6: [11, 17, 12],
-  7: [12, 16, 12],
-  8: [12, 16, 12],
+  7: [10, 20, 10],
+  8: [16, 12, 12],
   9: [12, 16, 12],
-  10: [12, 16, 12],
+  10: [12, 15, 13],
 }
 const totalLevels = { 1: 0, 2: 0, 3: 0 }
 
@@ -220,9 +223,9 @@ for (const f of readdirSync(dir).filter((x) => /^m\d{2}\.ts$/.test(x))) {
         }
       }
     }
-    // 新题硬要求：story 2-3 句、explain 含“因为…所以…”、hint 不含答案
+    // 新题硬要求：story 恰好 1 句（2026-12-03 难度上调新标准）、explain 含“因为…所以…”、hint 不含答案
     const storySentences = (q.story || '').split(/[。！？]/).filter((s) => s.trim()).length
-    if (storySentences < 2 || storySentences > 3) errors.push(`${tag}: story 应为 2-3 句，实际 ${storySentences} 句`)
+    if (storySentences !== 1) errors.push(`${tag}: story 应为 1 句，实际 ${storySentences} 句`)
     if (!/因为/.test(q.explain || '') || !/所以/.test(q.explain || '')) errors.push(`${tag}: explain 缺少“因为…所以…”推理链`)
     // hint 泄露检查：答案原文出现在 hint 里即报错；但数字答案须按词界匹配，
     // 否则“6”会误命中“16 颗”里的 6、“2 颗”会误命中“12 颗”里的 2 颗
@@ -248,7 +251,7 @@ for (const f of readdirSync(dir).filter((x) => /^m\d{2}\.ts$/.test(x))) {
 console.log(`\n总数: ${total} 题（目标 400）`)
 console.log('分模块:', JSON.stringify(perModule))
 if (total !== 400) errors.push(`总数 ${total} ≠ 400`)
-if (totalLevels[1] !== 119 || totalLevels[2] !== 158 || totalLevels[3] !== 123) errors.push(`难度总量应为 L1=119 L2=158 L3=123，实际 L1=${totalLevels[1]} L2=${totalLevels[2]} L3=${totalLevels[3]}`)
+if (totalLevels[1] !== 128 || totalLevels[2] !== 156 || totalLevels[3] !== 116) errors.push(`难度总量应为 L1=128 L2=156 L3=116，实际 L1=${totalLevels[1]} L2=${totalLevels[2]} L3=${totalLevels[3]}`)
 for (let m = 1; m <= 10; m++) if (perModule[m] !== 40) errors.push(`模块 ${m} 为 ${perModule[m] ?? 0} 题`)
 
 if (warnings.length) { console.log('\n⚠️ 警告:'); warnings.forEach((w) => console.log(' - ' + w)) }
