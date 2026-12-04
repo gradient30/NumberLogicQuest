@@ -339,9 +339,14 @@ async function main() {
   const browser = await firefox.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) })
   console.log(`Firefox: ${exe ?? '(playwright 默认)'}`)
 
-  async function newPage({ viewport } = {}) {
+  async function newPage({ viewport, presetPractice } = {}) {
     const ctx = await browser.newContext({ ...(viewport ? { viewport } : {}) })
     const page = await ctx.newPage()
+    if (presetPractice !== undefined) {
+      await page.addInitScript(
+        `window.localStorage.setItem(${JSON.stringify(PRACTICE_KEY)}, ${JSON.stringify(JSON.stringify(presetPractice))});`,
+      )
+    }
     // 云声音预设为 system：反馈朗读直走 mock 的 speechSynthesis，不走网络
     await page.addInitScript(
       `window.localStorage.setItem(${JSON.stringify(CLOUD_VOICE_KEY)}, 'system');`,
@@ -475,8 +480,10 @@ async function main() {
   }
 
   // ④ 岛屿反馈区无图（答错与答对各一题）
+  // 今日站按设计 §7 先指练功房：本块要进岛题，播种练功房全 done
   {
-    const { ctx, page } = await newPage()
+    const PRACTICE_ALL_DONE = { answered: {}, groups: { 1: { done: true, correct: 12 }, 2: { done: true, correct: 12 }, 3: { done: true, correct: 12 }, 4: { done: true, correct: 12 }, 5: { done: true, correct: 12 } }, lastPlayedAt: null }
+    const { ctx, page } = await newPage({ presetPractice: PRACTICE_ALL_DONE })
     try {
       await check('④ 岛屿反馈区无图（答错/答对）', async () => {
         await gotoHome(page, base)

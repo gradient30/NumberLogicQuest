@@ -24,6 +24,9 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DIST = path.join(ROOT, 'dist')
 const DATA_DIR = path.join(ROOT, 'src', 'data')
 
+const PRACTICE_KEY = 'number-logic-quest-practice-v1'
+const PRACTICE_ALL_DONE = { answered: {}, groups: { 1: { done: true, correct: 12 }, 2: { done: true, correct: 12 }, 3: { done: true, correct: 12 }, 4: { done: true, correct: 12 }, 5: { done: true, correct: 12 } }, lastPlayedAt: null }
+
 const MOCK_VOICES = [
   { name: 'Microsoft Xiaoxiao Online (Natural) - Chinese (Simplified, PRC)', lang: 'zh-CN' },
   { name: 'Google 普通话（中国大陆）', lang: 'zh_CN' },
@@ -295,11 +298,16 @@ async function main() {
   const browser = await firefox.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) })
   console.log(`Firefox: ${exe ?? '(playwright 默认)'}`)
 
-  async function newPage({ presetCloud, extraInit } = {}) {
+  async function newPage({ presetCloud, presetPractice, extraInit } = {}) {
     const ctx = await browser.newContext()
     const page = await ctx.newPage()
     const routes = new Map()
     const fetchLog = []
+    if (presetPractice !== undefined) {
+      await page.addInitScript(
+        `window.localStorage.setItem(${JSON.stringify(PRACTICE_KEY)}, ${JSON.stringify(JSON.stringify(presetPractice))});`,
+      )
+    }
     if (presetCloud !== undefined) {
       await page.addInitScript(
         `window.localStorage.setItem(${JSON.stringify(CLOUD_VOICE_STORAGE_KEY)}, ${JSON.stringify(presetCloud)});`,
@@ -507,8 +515,9 @@ async function main() {
   }
 
   // ⑦⑧ 答对反馈三段顺序播 + 中间段缺失跳过继续
+  // 今日站按设计 §7 先指练功房：⑦⑧ 要进岛题（答对三段反馈+星星），播种练功房全 done
   {
-    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao', presetPractice: PRACTICE_ALL_DONE })
     try {
       await check('⑦ 答对反馈三段顺序播（表扬→讲解→加 1 颗星星）', async () => {
         await gotoHome(page, base)

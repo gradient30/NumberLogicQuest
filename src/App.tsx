@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { MODULES, moduleOf } from './data/types'
 import type { Question } from './data/types'
-import { QUESTIONS, questionsOfModule } from './data/questions'
+import { QUESTIONS, questionsOfModule, questionById } from './data/questions'
 import { PRACTICE_ROOM } from './data/practiceRoom'
 import { BondDiagram } from './components/BondDiagram'
-import { deriveBondDiagram } from './components/bondDiagram'
+import { deriveBondDiagram, deriveDrillDiagram } from './components/bondDiagram'
+import type { DrillLevelId } from './components/bondDiagram'
 import { loadProgress, recordAnswer, trySyncFromCloud } from './api'
 import type { Progress } from './api'
 import {
@@ -13,6 +14,41 @@ import {
   recordPracticeGroup,
 } from './api'
 import type { PracticeProgress } from './api'
+// 升级之路（设计稿 §1–§7）：阶梯定义、勋章、存储、迁移、家长预览
+import {
+  ADD_LINE,
+  LADDER_LEVEL_MAP,
+  LADDER_LEVELS,
+  MEDALS,
+  QUIZ_SIZE,
+  REVIEW_PASS_SCORE,
+  REVIEW_SIZE,
+  SUB_LINE,
+  levelLockReason,
+  levelPassed,
+  levelTrainingCount,
+  levelTrainingDone,
+  levelUnlocked,
+  medalCount,
+  nextLadderLevel,
+  nextMedal,
+  poolIdsOfLevel,
+  poolQuestionsOfLevel,
+  ladderQuestionById,
+  reviewDue,
+} from './data/ladder'
+import type { LadderState, MedalDef, MedalShape } from './data/ladder'
+import {
+  clearLocalLearningProgress,
+  loadLadderState,
+  loadParentPreview,
+  makeAdultCheck,
+  migrateLegacyProgress,
+  recordLadderQuiz,
+  recordLadderReview,
+  recordLadderTrained,
+  setParentPreview,
+} from './ladderApi'
 import {
   isSpeechSupported,
   speakText,
@@ -39,6 +75,9 @@ type View =
   | { name: 'quiz'; module: number; index: number }
   | { name: 'practice' }
   | { name: 'practice-quiz'; group: number }
+  | { name: 'ladder-quiz'; level: string; mode: 'train' | 'quiz' | 'review' }
+  | { name: 'wrong-review'; module: number }
+  | { name: 'medals' }
   | { name: 'parent' }
   | { name: 'print' }
   | { name: 'settings' }
@@ -79,6 +118,83 @@ function todayStr(): string {
   const d = new Date()
   const week = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.getDay()]
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 · ${week}`
+}
+
+function fmtDate(iso: string): string {
+  const d = new Date(iso)
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+}
+
+// ---------- 勋章图标：内联 SVG，不用图片资源（设计稿 §3.1） ----------
+// 加法线用星形（铜→银→金→宝石→皇冠，颜色升级），减法线用月亮/宝石，
+// 里程碑用奖牌/奖杯；未获得时灰色填充/描边，获得时彩色填充。
+function MedalIcon({ shape, color, earned, dimmed }: { shape: MedalShape; color: string; earned: boolean; dimmed?: boolean }) {
+  const fill = earned ? (dimmed ? '#ced4da' : color) : '#e9ecef'
+  const stroke = earned ? (dimmed ? '#adb5bd' : color) : '#adb5bd'
+  const inner = earned && !dimmed ? '#ffffff' : '#adb5bd'
+  return (
+    <svg className="medal-icon" viewBox="0 0 100 100" aria-hidden="true" width="64" height="64">
+      {shape === 'star' && (
+        <polygon points="50,6 62,38 96,38 68,59 79,94 50,72 21,94 32,59 4,38 38,38" fill={fill} stroke={stroke} strokeWidth="3" strokeLinejoin="round" />
+      )}
+      {shape === 'moon' && (
+        <path d="M62 6 A44 44 0 1 0 62 94 A35 35 0 1 1 62 6 Z" fill={fill} stroke={stroke} strokeWidth="3" strokeLinejoin="round" />
+      )}
+      {shape === 'gem' && (
+        <g fill={fill} stroke={stroke} strokeWidth="3" strokeLinejoin="round">
+          <polygon points="50,6 88,34 50,94 12,34" />
+          <polyline points="12,34 88,34" fill="none" />
+          <polyline points="50,6 38,34 50,94" fill="none" />
+          <polyline points="50,6 62,34 50,94" fill="none" />
+        </g>
+      )}
+      {shape === 'crown' && (
+        <g fill={fill} stroke={stroke} strokeWidth="3" strokeLinejoin="round">
+          <polygon points="12,78 12,38 32,56 50,20 68,56 88,38 88,78" />
+          <circle cx="12" cy="32" r="6" />
+          <circle cx="50" cy="14" r="6" />
+          <circle cx="88" cy="32" r="6" />
+        </g>
+      )}
+      {shape === 'puzzle' && (
+        <g fill={fill} stroke={stroke} strokeWidth="3" strokeLinejoin="round">
+          <path d="M20 20 h22 a9 9 0 1 1 16 0 h22 v22 a9 9 0 1 1 0 16 v22 h-22 a9 9 0 1 0 -16 0 h-22 v-22 a9 9 0 1 0 0 -16 Z" />
+          <circle cx="50" cy="50" r="7" fill={inner} stroke="none" />
+        </g>
+      )}
+      {shape === 'medal' && (
+        <g>
+          <polygon points="35,6 65,6 58,38 42,38" fill={fill} stroke={stroke} strokeWidth="3" strokeLinejoin="round" />
+          <circle cx="50" cy="62" r="26" fill={fill} stroke={stroke} strokeWidth="3" />
+          <text x="50" y="71" textAnchor="middle" fontSize="26" fill={inner} fontWeight="bold">★</text>
+        </g>
+      )}
+      {shape === 'trophy' && (
+        <g fill={fill} stroke={stroke} strokeWidth="3" strokeLinejoin="round">
+          <path d="M30 8 h40 v22 a20 20 0 0 1 -40 0 Z" />
+          <path d="M30 14 h-12 a14 14 0 0 0 14 16 M70 14 h12 a14 14 0 0 1 -14 16" fill="none" />
+          <rect x="46" y="50" width="8" height="18" />
+          <rect x="34" y="68" width="32" height="10" rx="4" />
+        </g>
+      )}
+      {shape === 'target' && (
+        <g fill="none" stroke={stroke} strokeWidth="5">
+          <circle cx="50" cy="50" r="40" fill={fill} stroke={stroke} />
+          <circle cx="50" cy="50" r="26" fill={inner} />
+          <circle cx="50" cy="50" r="12" fill={fill} stroke={stroke} />
+        </g>
+      )}
+    </svg>
+  )
+}
+
+function PreviewBanner({ preview }: { preview: boolean }) {
+  if (!preview) return null
+  return (
+    <div className="preview-banner" data-testid="preview-banner">
+      👨‍👩‍👧 家长预览中：只看不记分
+    </div>
+  )
 }
 
 // ---------- 图示渲染：全部用代码渲染的 emoji / 数字卡片，无外网图片 ----------
@@ -213,6 +329,130 @@ function ProgressRing({ done, total }: { done: number; total: number }) {
         </div>
         <div className="ring-label">已完成</div>
       </div>
+    </div>
+  )
+}
+
+// ---------- 设置页“家长”节：家长预览开关（成人算术验证）+ 清除本机学习进度 ----------
+// 开关默认关；打开先做一道两位数加法手输答案，通过才开（防孩子自己拨开）。
+// 预览期间答题不写任何进度；关闭即回孩子视图。清除进度需二次确认，由家长手动操作。
+function ParentSettings({
+  preview,
+  onPreviewChange,
+  onClear,
+}: {
+  preview: boolean
+  onPreviewChange: (on: boolean) => void
+  onClear: () => void
+}) {
+  const [check, setCheck] = useState<{ a: number; b: number; answer: number } | null>(null)
+  const [input, setInput] = useState('')
+  const [error, setError] = useState('')
+  const [confirmClear, setConfirmClear] = useState(false)
+
+  function startCheck() {
+    setCheck(makeAdultCheck())
+    setInput('')
+    setError('')
+  }
+  function submitCheck() {
+    if (!check) return
+    if (Number(input) === check.answer) {
+      setCheck(null)
+      setInput('')
+      setError('')
+      onPreviewChange(true)
+    } else {
+      setError('答案不对，再算一算。')
+    }
+  }
+  return (
+    <div className="card" data-testid="parent-settings">
+      <h2>👨‍👩‍👧 家长</h2>
+      <p className="muted">
+        家长预览：打开后所有锁失效，可以看任意岛、任意关卡；预览时答题只看不记分，不写任何进度、不加星星、不计勋章。
+      </p>
+      <label className="preview-toggle">
+        <input
+          type="checkbox"
+          data-testid="parent-preview-toggle"
+          checked={preview}
+          onChange={() => {
+            if (preview) {
+              setCheck(null)
+              onPreviewChange(false)
+            } else {
+              startCheck()
+            }
+          }}
+        />
+        家长预览全部内容（默认关）
+      </label>
+      {check && !preview && (
+        <div className="adult-check" data-testid="adult-check">
+          <p>请先做一道成人算术验证：{check.a} + {check.b} = ?</p>
+          <input
+            type="number"
+            inputMode="numeric"
+            data-testid="adult-check-input"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitCheck()
+            }}
+            placeholder="输入答案"
+            aria-label="成人验证答案"
+          />
+          <button className="primary" data-testid="adult-check-submit" onClick={submitCheck}>
+            确认打开
+          </button>
+          <button
+            className="chip-btn"
+            onClick={() => {
+              setCheck(null)
+              setInput('')
+              setError('')
+            }}
+          >
+            取消
+          </button>
+          {error && <p className="adult-check-error">{error}</p>}
+        </div>
+      )}
+      {preview && <p className="muted">👨‍👩‍👧 家长预览中：只看不记分。关掉开关回到孩子视图。</p>}
+      <hr />
+      <h3>清除本机学习进度</h3>
+      <p className="muted">清除本机的岛屿进度、练功房进度与升级之路进度（勋章、测验、复查一并清除），朗读声音设置不受影响。</p>
+      {preview && (
+        <p className="muted">家长预览打开时不能清除进度——这是进度写入操作；请先关掉家长预览再清除。</p>
+      )}
+      {!confirmClear ? (
+        <button
+          className="chip-btn danger"
+          data-testid="clear-progress-btn"
+          disabled={preview}
+          onClick={() => setConfirmClear(true)}
+        >
+          清除本机学习进度
+        </button>
+      ) : (
+        <div data-testid="clear-progress-confirm">
+          <p>确定要清除全部学习进度吗？清除后无法恢复。</p>
+          <button
+            className="chip-btn danger"
+            data-testid="clear-progress-confirm-btn"
+            onClick={() => {
+              setConfirmClear(false)
+              onClear()
+            }}
+          >
+            确认清除
+          </button>
+          <button className="chip-btn" onClick={() => setConfirmClear(false)}>
+            取消
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -427,6 +667,28 @@ export default function App() {
   const [practiceResult, setPracticeResult] = useState<{ group: number; correct: number } | null>(
     null,
   )
+  // 升级之路状态（本机键 number-logic-quest-ladder-v1）
+  const [ladder, setLadder] = useState<LadderState>(() => loadLadderState())
+  // 家长预览（本机键 number-logic-quest-parent-preview-v1，默认关）
+  const [preview, setPreview] = useState<boolean>(() => loadParentPreview())
+  // 阶梯做题会话（训练/测验/小复查共用一套队列，与练功房队列同构）
+  const [lqQueue, setLqQueue] = useState<string[]>([])
+  const [lqPos, setLqPos] = useState(0)
+  const [lqRound, setLqRound] = useState<Record<string, boolean>>({})
+  const [lqResult, setLqResult] = useState<{
+    level: string
+    mode: 'train' | 'quiz' | 'review'
+    correct: number
+    total: number
+    wrongIds: string[]
+  } | null>(null)
+  // 错题重练会话（每岛最新记录为答错的题）
+  const [wrongQueue, setWrongQueue] = useState<string[]>([])
+  const [wrongPos, setWrongPos] = useState(0)
+  const [wrongRound, setWrongRound] = useState<Record<string, boolean>>({})
+  const [wrongResult, setWrongResult] = useState<{ module: number; correct: number; total: number } | null>(null)
+  // 锁卡点按后的提示（原因 + 直达按钮，不报错）
+  const [lockNotice, setLockNotice] = useState<{ text: string; actionLabel: string; action: () => void } | null>(null)
   // 打印练习状态
   const [printModules, setPrintModules] = useState<number[]>(MODULES.map((m) => m.id))
   const [printMode, setPrintMode] = useState<'practice' | 'answer'>('practice')
@@ -440,8 +702,17 @@ export default function App() {
   const [speechSupported] = useState(() => isSpeechSupported())
   const [speaking, setSpeaking] = useState(false)
 
+  // P0（家长预览禁写）：预览打开时挂载，不从云端合并、也不做迁移折算——
+  // 云端合并会把云端行写进本机岛屿进度键，迁移回填会写练功房/阶梯键；
+  // 两者在预览里都是进度写入，必须短路。迁移是幂等的，预览关掉后下次
+  // 非预览加载时再跑，数据不丢失。
   useEffect(() => {
+    if (loadParentPreview()) return
     void trySyncFromCloud().then(() => setProgress(loadProgress()))
+    const { practiceBackfilled, ladderDerived } = migrateLegacyProgress()
+    if (practiceBackfilled.length > 0) setPracticeProgress(loadPracticeProgress())
+    if (ladderDerived.length > 0) setLadder(loadLadderState())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const totalStars = useMemo(
@@ -463,6 +734,95 @@ export default function App() {
     return practiceQuestionsOfGroup(group).filter(
       (q) => practiceProgress.answered[q.id]?.correct,
     ).length
+  }
+
+  // ---------- 上锁（设计稿 §4，精确定义） ----------
+  // 先修锁：练功房 5 组全部 done 才开岛；岛屿逐锁：该岛 40 题全部有记录才开下一岛。
+  function islandAnsweredCount(module: number): number {
+    return questionsOfModule(module).filter((q) => progress.answered[q.id]).length
+  }
+  function islandComplete(module: number): boolean {
+    return islandAnsweredCount(module) === questionsOfModule(module).length
+  }
+  function islandUnlocked(module: number): boolean {
+    if (preview) return true
+    if (!practiceAllDone) return false
+    for (let m = 1; m < module; m++) if (!islandComplete(m)) return false
+    return true
+  }
+  function islandLockReason(module: number): string {
+    if (!practiceAllDone) return `先完成练功房（${practiceDoneCount}/5 组）`
+    for (let m = module - 1; m >= 1; m--) {
+      if (!islandComplete(m)) return `做完 M${String(m).padStart(2, '0')} 就能开`
+    }
+    return ''
+  }
+  function islandWrongIds(module: number): string[] {
+    return questionsOfModule(module)
+      .filter((q) => progress.answered[q.id] && !progress.answered[q.id].correct)
+      .map((q) => q.id)
+  }
+
+  // 下一站（尊重锁顺序）：练功房未完成 → 练功房下一组；否则当前可做岛的第一道未答题。
+  function nextStation():
+    | { kind: 'practice'; group: number }
+    | { kind: 'island'; module: number; index: number }
+    | null {
+    if (!practiceAllDone) {
+      const g = PRACTICE_GROUPS.find((x) => !practiceProgress.groups[x.group]?.done)
+      if (g) return { kind: 'practice', group: g.group }
+    }
+    for (const m of MODULES) {
+      if (!islandUnlocked(m.id)) continue
+      const qs = questionsOfModule(m.id)
+      const idx = qs.findIndex((q) => !progress.answered[q.id])
+      if (idx >= 0) return { kind: 'island', module: m.id, index: idx }
+    }
+    return null
+  }
+
+  function openLadder(levelId: string, mode: 'train' | 'quiz' | 'review', onlyIds?: string[]) {
+    const pool = poolIdsOfLevel(levelId)
+    if (pool.length === 0) return
+    let queue: string[]
+    if (mode === 'train') {
+      if (onlyIds && onlyIds.length > 0) {
+        queue = onlyIds
+      } else {
+        const trained = new Set(ladder.trained[levelId] ?? [])
+        const remaining = pool.filter((id) => !trained.has(id))
+        queue = remaining.length > 0 ? remaining : [...pool]
+      }
+    } else if (mode === 'review') {
+      queue = shuffle(pool).slice(0, REVIEW_SIZE)
+    } else {
+      queue = shuffle(pool).slice(0, QUIZ_SIZE)
+    }
+    setLqQueue(queue)
+    setLqPos(0)
+    setLqRound({})
+    setLqResult(null)
+    setPicked(null)
+    setSolved(false)
+    setShowHint(false)
+    const first = ladderQuestionById(queue[0])
+    if (first) setOptionOrder(shuffle(first.options.map((_, i) => i)))
+    setView({ name: 'ladder-quiz', level: levelId, mode })
+  }
+
+  function openWrongReview(module: number) {
+    const ids = islandWrongIds(module)
+    if (ids.length === 0) return
+    setWrongQueue(ids)
+    setWrongPos(0)
+    setWrongRound({})
+    setWrongResult(null)
+    setPicked(null)
+    setSolved(false)
+    setShowHint(false)
+    const first = questionById(ids[0])
+    if (first) setOptionOrder(shuffle(first.options.map((_, i) => i)))
+    setView({ name: 'wrong-review', module })
   }
 
   function openPracticeGroup(group: number) {
@@ -494,51 +854,54 @@ export default function App() {
     setOptionOrder(shuffle(qs[Math.min(index, qs.length - 1)].options.map((_, i) => i)))
   }
 
-  function nextUnanswered(): { module: number; index: number } | null {
-    for (const m of MODULES) {
-      const qs = questionsOfModule(m.id)
-      const idx = qs.findIndex((q) => !progress.answered[q.id])
-      if (idx >= 0) return { module: m.id, index: idx }
-    }
-    return null
-  }
-
-  const today = nextUnanswered()
-
   // ---------- 做题页共享逻辑（放顶层，供键盘操作复用） ----------
-  // 岛内题与练功房题共用同一套做题页：quizQ 按视图取题，语音/提示/反馈逻辑相同，
-  // 区别只在记录去向（岛：recordAnswer，含星星与云端同步；练功房：只写本地，无星星）。
+  // 岛内题、练功房题、阶梯题、错题重练共用同一套做题页：quizQ 按视图取题，语音/提示/反馈逻辑相同，
+  // 区别只在记录去向（岛：recordAnswer，含星星与云端同步；练功房：只写本地，无星星；
+  // 阶梯：只写阶梯键；错题重练：走岛的 recordAnswer，答对即更新记录）。
+  // 家长预览模式下答题不写任何进度（不调任何 record*，不加星星、不计勋章、不动解锁）。
   const quizQ: Question | null =
     view.name === 'quiz'
       ? questionsOfModule(view.module)[Math.min(view.index, questionsOfModule(view.module).length - 1)]
       : view.name === 'practice-quiz'
         ? (PRACTICE_ROOM.find((q) => q.id === practiceQueue[practicePos]) ?? null)
-        : null
+        : view.name === 'ladder-quiz'
+          ? (ladderQuestionById(lqQueue[lqPos]) ?? null)
+          : view.name === 'wrong-review'
+            ? (questionById(wrongQueue[wrongPos]) ?? null)
+            : null
 
   function pickOption(i: number) {
-    if (!quizQ || solved || (view.name !== 'quiz' && view.name !== 'practice-quiz')) return
+    if (!quizQ || solved || (view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review')) return
     const isPractice = view.name === 'practice-quiz'
+    const isLadder = view.name === 'ladder-quiz'
+    const isWrongReview = view.name === 'wrong-review'
     setPicked(i)
     if (i === quizQ.answer) {
       // 新版讲解不以“答对”开头，表扬语直接从中性 PRAISES 里抽，不再过滤；
-      // 朗读后缀与显示行统一为中性“加 1 颗星星”（练功房不设星星，不读不显示后缀）。
+      // 朗读后缀与显示行统一为中性“加 1 颗星星”（练功房/阶梯不设星星，不读不显示后缀）。
       const newPraise = PRAISES[Math.floor(Math.random() * PRAISES.length)]
       setSolved(true)
       setPraise(newPraise)
       if (isPractice) {
         setPracticeRound((prev) => ({ ...prev, [quizQ.id]: true }))
-        setPracticeProgress(recordPracticeAnswer(quizQ.id, true))
+        if (!preview) setPracticeProgress(recordPracticeAnswer(quizQ.id, true))
+      } else if (isLadder) {
+        setLqRound((prev) => ({ ...prev, [quizQ.id]: true }))
+        if (!preview) setLadder(recordLadderTrained(view.level, quizQ.id))
+      } else if (isWrongReview) {
+        setWrongRound((prev) => ({ ...prev, [quizQ.id]: true }))
+        if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, true))
       } else {
-        setProgress(recordAnswer(quizQ.id, quizQ.module, true))
+        if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, true))
       }
       // 反馈自动朗读：走新语音模块（云音频优先、系统语音兜底），与题目朗读
       // 共用 speaking 状态；speakSegments 开头先停掉正在读的题目，不重叠。
-      // 读的就是屏幕反馈区文字，分段顺序播：表扬语 → 讲解（+ 岛内“加 1 颗星星”）；
+      // 读的就是屏幕反馈区文字，分段顺序播：表扬语 → 讲解（+ 岛内/错题重练“加 1 颗星星”）；
       // 任一段全链失败则该段跳过、继续下一段，不整段静默。
       if (speechSupported) {
         setSpeaking(true)
         void speakSegments(
-          isPractice
+          isPractice || isLadder
             ? [stripEmoji(newPraise), quizQ.explain]
             : [stripEmoji(newPraise), quizQ.explain, '加 1 颗星星'],
           { onEnd: () => setSpeaking(false) },
@@ -551,13 +914,19 @@ export default function App() {
       setSolved(true)
       if (isPractice) {
         setPracticeRound((prev) => ({ ...prev, [quizQ.id]: false }))
-        setPracticeProgress(recordPracticeAnswer(quizQ.id, false))
+        if (!preview) setPracticeProgress(recordPracticeAnswer(quizQ.id, false))
         if (!practiceRetried.has(quizQ.id)) {
           setPracticeRetried((prev) => new Set(prev).add(quizQ.id))
           setPracticeQueue((prev) => [...prev, quizQ.id])
         }
+      } else if (isLadder) {
+        setLqRound((prev) => ({ ...prev, [quizQ.id]: false }))
+        if (!preview) setLadder(recordLadderTrained(view.level, quizQ.id))
+      } else if (isWrongReview) {
+        setWrongRound((prev) => ({ ...prev, [quizQ.id]: false }))
+        if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, false))
       } else {
-        setProgress(recordAnswer(quizQ.id, quizQ.module, false))
+        if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, false))
       }
       // 读的就是屏幕反馈区文字，分两段顺序播：答错前缀 → 讲解。
       // 注意：这里不套 stripEmoji——正确答案本身可能是 emoji（如 ⭕），去掉它会把答案读空；
@@ -575,6 +944,42 @@ export default function App() {
   }
 
   function goNextQuiz() {
+    if (view.name === 'ladder-quiz') {
+      if (lqPos + 1 < lqQueue.length) {
+        const nextQ = ladderQuestionById(lqQueue[lqPos + 1])
+        if (!nextQ) return
+        setLqPos(lqPos + 1)
+        setPicked(null)
+        setSolved(false)
+        setShowHint(false)
+        setOptionOrder(shuffle(nextQ.options.map((_, i) => i)))
+        return
+      }
+      // 一轮结束：训练按题池覆盖计；测验 10 道 ≥8 通过；小复查 5 道 ≥4 保持闪亮。
+      const correct = lqQueue.filter((id) => lqRound[id]).length
+      const wrongIds = lqQueue.filter((id) => lqRound[id] === false)
+      if (!preview) {
+        if (view.mode === 'quiz') setLadder(recordLadderQuiz(view.level, correct))
+        else if (view.mode === 'review') setLadder(recordLadderReview(view.level, correct))
+      }
+      setLqResult({ level: view.level, mode: view.mode, correct, total: lqQueue.length, wrongIds })
+      return
+    }
+    if (view.name === 'wrong-review') {
+      if (wrongPos + 1 < wrongQueue.length) {
+        const nextQ = questionById(wrongQueue[wrongPos + 1])
+        if (!nextQ) return
+        setWrongPos(wrongPos + 1)
+        setPicked(null)
+        setSolved(false)
+        setShowHint(false)
+        setOptionOrder(shuffle(nextQ.options.map((_, i) => i)))
+        return
+      }
+      const correct = wrongQueue.filter((id) => wrongRound[id]).length
+      setWrongResult({ module: view.module, correct, total: wrongQueue.length })
+      return
+    }
     if (view.name === 'quiz') {
       const qs = questionsOfModule(view.module)
       if (view.index + 1 < qs.length) {
@@ -596,16 +1001,17 @@ export default function App() {
       return
     }
     // 一轮结束：按 12 题计答对数（重练答对即计为该题答对），≥10/12 为练完。
+    // 家长预览模式下不写进度：只显示本次结果，不调 recordPracticeGroup。
     const groupQs = practiceQuestionsOfGroup(view.group)
     const correct = groupQs.filter((q) => practiceRound[q.id]).length
-    setPracticeProgress(recordPracticeGroup(view.group, correct))
+    if (!preview) setPracticeProgress(recordPracticeGroup(view.group, correct))
     setPracticeResult({ group: view.group, correct })
   }
 
   // ---------- 朗读题干：先读故事，再读问题；再点一次停止 ----------
   // 走新语音模块（云音频优先、系统语音兜底）；文本与原来一致：story + " " + question。
   function toggleSpeak() {
-    if (!quizQ || (view.name !== 'quiz' && view.name !== 'practice-quiz')) return
+    if (!quizQ || (view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review')) return
     if (speaking) {
       stopVoice()
       setSpeaking(false)
@@ -624,9 +1030,9 @@ export default function App() {
   }, [view.name, quizQ?.id])
   useEffect(() => () => stopVoice(), [])
 
-  // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题（仅岛内；练功房按队列顺序练，不跳题）
+  // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题（仅岛内；练功房/阶梯/错题重练按队列顺序练，不跳题）
   useEffect(() => {
-    if ((view.name !== 'quiz' && view.name !== 'practice-quiz') || !quizQ) return
+    if ((view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review') || !quizQ) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const k = e.key.toLowerCase()
@@ -655,11 +1061,73 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [view, quizQ, optionOrder, solved, showHint])
 
-  // ---------- 首页 ----------
+  // ---------- 首页：升级之路 → 勋章墙 → 探险地图（设计稿 §7 顺序） ----------
   if (view.name === 'home') {
+    const station = nextStation()
+    const nextLevelId = nextLadderLevel(ladder)
+    const nextLevel = nextLevelId ? LADDER_LEVEL_MAP[nextLevelId] : null
+    const earnedMedals = medalCount(ladder)
+    const upcomingMedal = nextMedal(ladder)
+    const renderLadderNode = (levelId: string) => {
+      const def = LADDER_LEVEL_MAP[levelId]
+      const passed = levelPassed(ladder, levelId)
+      const unlocked = levelUnlocked(ladder, levelId, preview)
+      const reason = levelLockReason(ladder, levelId)
+      const pool = poolIdsOfLevel(levelId)
+      const trainedN = levelTrainingCount(ladder, levelId)
+      const trainedDone = levelTrainingDone(ladder, levelId)
+      const due = passed && reviewDue(ladder, levelId)
+      const status = passed ? 'passed' : unlocked ? 'current' : 'locked'
+      const quiz = ladder.quizzes[levelId]
+      return (
+        <button
+          key={levelId}
+          type="button"
+          className={'ladder-node ladder-' + status}
+          data-testid="ladder-node"
+          data-level={levelId}
+          data-status={status}
+          disabled={status === 'locked' && !preview}
+          onClick={() => {
+            if (passed) {
+              setView({ name: 'medals' })
+              return
+            }
+            if (!unlocked) return
+            if (due) openLadder(levelId, 'review')
+            else if (trainedDone) openLadder(levelId, 'quiz')
+            else openLadder(levelId, 'train')
+          }}
+        >
+          <span className="ladder-node-label">{def.label}</span>
+          <span className="ladder-node-name">{def.name}</span>
+          <span className="ladder-node-state">
+            {passed
+              ? `✅ 已获得${MEDALS.find((m) => m.id === def.medalId)?.name ?? ''}`
+              : status === 'locked'
+                ? `🔒 ${reason ?? '未解锁'}`
+                : due
+                  ? '🔁 小复查到了'
+                  : trainedDone
+                    ? `▶ 测验（最高分 ${quiz?.best ?? 0}/10）`
+                    : pool.length === 0
+                      ? '题目准备中'
+                      : `▶ 训练 ${trainedN}/${pool.length}`}
+          </span>
+          <span className="ladder-node-progress">
+            {passed
+              ? `测验最高分 ${quiz?.best ?? 0}/10${due ? ' · 待复查' : ''}`
+              : pool.length === 0
+                ? '补题准备中'
+                : `训练 ${trainedN}/${pool.length} · ${quiz ? `测验最高分 ${quiz.best}/10` : '测验未考'}`}
+          </span>
+        </button>
+      )
+    }
     return (
       <div className="app">
         <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <PreviewBanner preview={preview} />
         <header className="hero">
           <div className="hero-emoji">🏝️🔢</div>
           <h1>数字探险岛</h1>
@@ -685,66 +1153,182 @@ export default function App() {
           </div>
         </div>
 
-        <div className="card today-card">
-          <h2>📌 今日任务</h2>
-          {today ? (
-            <>
-              <p className="muted">
-                下一站：{MODULES[today.module - 1].emoji} {MODULES[today.module - 1].name} · 第{' '}
-                {today.index + 1} 题
-              </p>
-              <button className="primary" onClick={() => openQuiz(today.module, today.index)}>
-                开始探险 ▶
+        <h2 className="section-title">🛤️ 升级之路</h2>
+        <div className="card ladder-card" data-testid="ladder-section">
+          {nextLevel ? (
+            <p className="ladder-next">
+              下一关：{nextLevel.label} {nextLevel.name}
+              <button
+                className="primary"
+                data-testid="ladder-next-go"
+                onClick={() =>
+                  openLadder(
+                    nextLevel.id,
+                    levelTrainingDone(ladder, nextLevel.id) ? 'quiz' : 'train',
+                  )
+                }
+              >
+                直达 ▶
               </button>
-            </>
+            </p>
           ) : (
-            <p className="muted">🎉 400 道题全部完成啦！你是真正的数字探险家！可以再玩一遍，集满星星哦。</p>
+            <p className="ladder-next">🎉 加法、减法两条路都走完啦！L11 混合应用即将开放。</p>
           )}
+          <p className="muted">先训练（每题至少练 1 次），再测验（10 道答对 8 道过关），加法、减法两条路分开走。</p>
+          <div className="ladder-start">{renderLadderNode('L1')}</div>
+          <div className="ladder-lines">
+            <div className="ladder-line ladder-add">
+              <h3>➕ 加法路</h3>
+              {ADD_LINE.filter((id) => id !== 'L1').map(renderLadderNode)}
+            </div>
+            <div className="ladder-line ladder-sub">
+              <h3>➖ 减法路</h3>
+              {SUB_LINE.filter((id) => id !== 'L1').map(renderLadderNode)}
+            </div>
+          </div>
+          <div className="ladder-end">
+            <span className="ladder-node ladder-locked" data-testid="ladder-node" data-level="L11" data-status="locked">
+              <span className="ladder-node-label">L11</span>
+              <span className="ladder-node-name">100 以内加减混合应用</span>
+              <span className="ladder-node-state">🔒 即将开放</span>
+              <span className="ladder-node-progress">通过 L10加与 L10减测验后开放</span>
+            </span>
+          </div>
         </div>
 
+        <button className="card medal-strip" data-testid="medal-strip" onClick={() => setView({ name: 'medals' })}>
+          <span className="medal-strip-count">🏅 勋章 {earnedMedals}/17</span>
+          <span className="medal-strip-next">
+            {upcomingMedal
+              ? `下一枚：${upcomingMedal.name}，通过 ${upcomingMedal.levelId ? LADDER_LEVEL_MAP[upcomingMedal.levelId].label + '测验' : '前置关卡测验'}获得`
+              : '17 枚勋章全部集齐啦！'}
+          </span>
+          <span className="medal-strip-go">勋章墙 →</span>
+        </button>
+
         <h2 className="section-title">🗺️ 探险地图 · 10 个岛屿</h2>
+        {lockNotice && (
+          <div className="card lock-notice" data-testid="lock-notice">
+            <p>🔒 {lockNotice.text}</p>
+            <button className="primary" data-testid="lock-notice-go" onClick={() => { const a = lockNotice.action; setLockNotice(null); a() }}>
+              {lockNotice.actionLabel} ▶
+            </button>
+            <button className="chip-btn" onClick={() => setLockNotice(null)}>知道了</button>
+          </div>
+        )}
         <div className="module-grid">
           {MODULES.map((m) => {
             const qs = questionsOfModule(m.id)
             const done = qs.filter((q) => progress.answered[q.id]).length
             const stars = qs.reduce((s, q) => s + (progress.stars[q.id] ?? 0), 0)
+            const unlocked = islandUnlocked(m.id)
+            const wrongIds = islandWrongIds(m.id)
+            const isCurrent = unlocked && done < qs.length
             return (
-              <button
+              <div
                 key={m.id}
-                className="module-card"
-                style={{ borderTopColor: m.color }}
-                onClick={() => openQuiz(m.id, qs.findIndex((q) => !progress.answered[q.id]) === -1 ? 0 : qs.findIndex((q) => !progress.answered[q.id]))}
+                className={'module-card-wrap' + (unlocked ? '' : ' locked') + (isCurrent ? ' current' : '')}
               >
-                <div className="module-emoji">{m.emoji}</div>
-                <div className="module-name">{m.name}</div>
-                <div className="module-desc">{m.desc}</div>
-                <div className="module-progress">
-                  <span>
-                    {done}/{qs.length} 题
-                  </span>
-                  <span>⭐ {stars}</span>
-                </div>
-                {m.id === 9 && (
-                  <span
-                    className="module-hint"
-                    onClick={
-                      practiceAllDone
-                        ? undefined
-                        : (e) => {
-                            e.stopPropagation()
-                            setView({ name: 'practice' })
-                          }
+                <button
+                  className="module-card"
+                  style={{ borderTopColor: m.color }}
+                  data-testid="island-card"
+                  data-module={m.id}
+                  data-locked={unlocked ? 'false' : 'true'}
+                  onClick={() => {
+                    if (!unlocked) {
+                      const reason = islandLockReason(m.id)
+                      if (!practiceAllDone) {
+                        setLockNotice({ text: reason, actionLabel: '去练功房', action: () => setView({ name: 'practice' }) })
+                      } else {
+                        const prevModule = m.id - 1
+                        setLockNotice({
+                          text: reason,
+                          actionLabel: `去做 M${String(prevModule).padStart(2, '0')}`,
+                          action: () => {
+                            const pqs = questionsOfModule(prevModule)
+                            openQuiz(prevModule, pqs.findIndex((q) => !progress.answered[q.id]) === -1 ? 0 : pqs.findIndex((q) => !progress.answered[q.id]))
+                          },
+                        })
+                      }
+                      return
                     }
+                    openQuiz(m.id, qs.findIndex((q) => !progress.answered[q.id]) === -1 ? 0 : qs.findIndex((q) => !progress.answered[q.id]))
+                  }}
+                >
+                  <div className="module-emoji">{m.emoji}</div>
+                  <div className="module-name">{m.name}</div>
+                  <div className="module-desc">{m.desc}</div>
+                  <div className="module-progress">
+                    <span>
+                      {done}/{qs.length} 题
+                    </span>
+                    <span>⭐ {stars}</span>
+                  </div>
+                  {!unlocked && <span className="module-lock">🔒 {islandLockReason(m.id)}</span>}
+                  {unlocked && isCurrent && <span className="module-current">下一站 ▶</span>}
+                  {preview && <span className="module-preview">预览</span>}
+                  {m.id === 9 && practiceAllDone && (
+                    <span className="module-hint">✅ 方法已练，直接进岛。</span>
+                  )}
+                  {m.id === 9 && !practiceAllDone && (
+                    <span
+                      className="module-hint"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setView({ name: 'practice' })
+                      }}
+                    >
+                      进岛前建议先练方法：凑十法、破十法
+                    </span>
+                  )}
+                  <div className="mini-bar">
+                    <div style={{ width: `${(done / qs.length) * 100}%`, background: m.color }} />
+                  </div>
+                </button>
+                {wrongIds.length > 0 && unlocked && (
+                  <button
+                    className="chip-btn wrong-review-btn"
+                    data-testid="wrong-review-btn"
+                    data-module={m.id}
+                    onClick={() => openWrongReview(m.id)}
                   >
-                    {practiceAllDone ? '✅ 方法已练，直接进岛。' : '进岛前建议先练方法：凑十法、破十法'}
-                  </span>
+                    🔁 错题重练（{wrongIds.length} 题）
+                  </button>
                 )}
-                <div className="mini-bar">
-                  <div style={{ width: `${(done / qs.length) * 100}%`, background: m.color }} />
-                </div>
-              </button>
+              </div>
             )
           })}
+        </div>
+
+        <div className="card today-card">
+          <h2>📌 今日任务</h2>
+          {station ? (
+            station.kind === 'practice' ? (
+              <>
+                <p className="muted">
+                  下一站：🔧 练功房 · 第 {station.group} 组 {PRACTICE_GROUPS[station.group - 1].name}（先练方法，再进岛）
+                </p>
+                {/* 按钮文案保持“开始探险 ▶”不变（目标按锁顺序指向练功房，见 §7）：
+                    旧回归 check-nav-settings ⑥a 靠此文案进答题页，改文案会误伤回归。 */}
+                <button className="primary" onClick={() => openPracticeGroup(station.group)}>
+                  开始探险 ▶
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="muted">
+                  下一站：{MODULES[station.module - 1].emoji} {MODULES[station.module - 1].name} · 第{' '}
+                  {station.index + 1} 题
+                </p>
+                <button className="primary" onClick={() => openQuiz(station.module, station.index)}>
+                  开始探险 ▶
+                </button>
+              </>
+            )
+          ) : (
+            <p className="muted">🎉 400 道题全部完成啦！你是真正的数字探险家！可以再玩一遍，集满星星哦。</p>
+          )}
         </div>
 
         <button className="parent-link" onClick={() => setView({ name: 'parent' })}>
@@ -757,11 +1341,97 @@ export default function App() {
     )
   }
 
+  // ---------- 勋章墙整页 ----------
+  if (view.name === 'medals') {
+    const medalCard = (medal: MedalDef) => {
+      const earnedAt = ladder.medals[medal.id]
+      const earned = !!earnedAt
+      const levelId = medal.levelId
+      const levelDef = levelId ? LADDER_LEVEL_MAP[levelId] : null
+      const dimmed = !!(
+        levelId &&
+        earned &&
+        ladder.reviews[levelId]?.dimmed
+      )
+      const due = !!(levelId && earned && reviewDue(ladder, levelId))
+      const trainedN = levelId ? levelTrainingCount(ladder, levelId) : 0
+      const poolN = levelId ? poolIdsOfLevel(levelId).length : 0
+      const quiz = levelId ? ladder.quizzes[levelId] : undefined
+      const requiresPassed = (medal.requires ?? []).filter((p) => levelPassed(ladder, p)).length
+      const condition = medal.comingSoon
+        ? 'L11 即将开放'
+        : levelId
+          ? `通过 ${levelDef?.label}测验获得`
+          : `通过 ${(medal.requires ?? []).join('与')}测验获得`
+      return (
+        <div
+          key={medal.id}
+          className={'medal-card' + (earned ? ' earned' : '') + (dimmed ? ' dimmed' : '')}
+          data-testid="medal-card"
+          data-medal={medal.id}
+          data-state={earned ? (dimmed ? 'dimmed' : 'earned') : 'locked'}
+        >
+          <MedalIcon shape={medal.shape} color={medal.color} earned={earned} dimmed={dimmed} />
+          <div className="medal-name">{medal.name}</div>
+          <div className="medal-state">
+            {earned
+              ? dimmed
+                ? `待复习 · 获得于 ${fmtDate(earnedAt)}`
+                : `✅ 获得于 ${fmtDate(earnedAt)}${due ? ' · 小复查到了' : ''}`
+              : medal.comingSoon
+                ? `🔒 ${condition}`
+                : levelId
+                  ? `🔒 ${condition}（训练 ${trainedN}/${poolN}${quiz ? ` · 测验最高分 ${quiz.best}/10` : ' · 测验未考'}）`
+                  : `🔒 ${condition}（已通过 ${requiresPassed}/${(medal.requires ?? []).length} 关）`}
+          </div>
+          {earned && due && levelId && (
+            <button className="chip-btn" data-testid="medal-review-btn" data-level={levelId} onClick={() => openLadder(levelId, 'review')}>
+              🔁 开始小复查（5 题）
+            </button>
+          )}
+          {!earned && levelId && levelUnlocked(ladder, levelId, preview) && !medal.comingSoon && (
+            <button className="chip-btn" data-testid="medal-go-btn" data-level={levelId} onClick={() => openLadder(levelId, levelTrainingDone(ladder, levelId) ? 'quiz' : 'train')}>
+              去练 {levelDef?.label} ▶
+            </button>
+          )}
+        </div>
+      )
+    }
+    return (
+      <div className="app">
+        <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <PreviewBanner preview={preview} />
+        <header className="page-header">
+          <button className="back" onClick={() => setView({ name: 'home' })}>
+            ← 回首页
+          </button>
+          <h1>🏅 勋章墙</h1>
+          <p className="muted">已获得 {medalCount(ladder)}/17 枚 · 加法星形、减法月亮/宝石形 · 七天小复查没过只变暗，不收回。</p>
+        </header>
+        <h2 className="section-title">➕ 加法路</h2>
+        <div className="medal-grid">
+          {MEDALS.filter((m) => m.line === 'add' || (m.line === 'base' && m.id === 'M-L1')).map(medalCard)}
+        </div>
+        <h2 className="section-title">➖ 减法路</h2>
+        <div className="medal-grid">
+          {MEDALS.filter((m) => m.line === 'sub').map(medalCard)}
+        </div>
+        <h2 className="section-title">🎯 混合应用</h2>
+        <div className="medal-grid">{MEDALS.filter((m) => m.id === 'M-L11').map(medalCard)}</div>
+        <h2 className="section-title">🏆 里程碑</h2>
+        <div className="medal-grid medal-milestones">
+          {MEDALS.filter((m) => m.line === 'milestone').map(medalCard)}
+        </div>
+      </div>
+    )
+  }
+
   // ---------- 练功房：五组列表（可任意点选、跳组） ----------
   if (view.name === 'practice') {
     return (
       <div className="app">
         <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <PreviewBanner preview={preview} />
         <header className="page-header">
           <button className="back" onClick={() => setView({ name: 'home' })}>
             ← 回首页
@@ -834,6 +1504,7 @@ export default function App() {
     return (
       <div className="app">
         <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <PreviewBanner preview={preview} />
         <header className="page-header">
           <button className="back" onClick={() => setView({ name: 'home' })}>
             ← 回首页
@@ -844,6 +1515,25 @@ export default function App() {
         <section>
           <h2 className="section-title">语音</h2>
           <VoicePicker supported={speechSupported} />
+        </section>
+
+        <section>
+          <h2 className="section-title">家长</h2>
+          <ParentSettings
+            preview={preview}
+            onPreviewChange={(on) => {
+              setParentPreview(on)
+              setPreview(on)
+            }}
+            onClear={() => {
+              clearLocalLearningProgress()
+              setProgress(loadProgress())
+              setPracticeProgress(loadPracticeProgress())
+              setLadder(loadLadderState())
+              setPreview(false)
+              setView({ name: 'home' })
+            }}
+          />
         </section>
       </div>
     )
@@ -864,6 +1554,7 @@ export default function App() {
     return (
       <div className="app">
         <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <PreviewBanner preview={preview} />
         <header className="page-header">
           <button className="back" onClick={() => setView({ name: 'home' })}>
             ← 回首页
@@ -871,6 +1562,31 @@ export default function App() {
           <h1>👨‍👩‍👧 家长报告</h1>
           <p className="muted">数据只保存在本机（localStorage），不上传姓名、照片等个人信息。</p>
         </header>
+
+        <div className="card">
+          <h2>🛤️ 升级之路</h2>
+          <p className="big-line">
+            勋章 <b>{medalCount(ladder)}</b>/17 枚 · 通过测验 <b>{LADDER_LEVELS.filter((l) => !l.comingSoon && levelPassed(ladder, l.id)).length}</b>/13 关
+          </p>
+          {LADDER_LEVELS.filter((l) => !l.comingSoon).map((l) => {
+            const passed = levelPassed(ladder, l.id)
+            const quiz = ladder.quizzes[l.id]
+            const due = passed && reviewDue(ladder, l.id)
+            return (
+              <div key={l.id} className="rate-row">
+                <span className="rate-name">
+                  {l.label} {l.name}
+                </span>
+                <span className="rate-num">
+                  {passed ? `✅ 已通过（最高分 ${quiz?.best ?? 0}/10）${due ? ' · 🔁 小复查到了' : ''}` : quiz ? `测验最高分 ${quiz.best}/10` : '未考'}
+                </span>
+              </div>
+            )
+          })}
+          <button className="parent-link" onClick={() => setView({ name: 'medals' })}>
+            🏅 看勋章墙 →
+          </button>
+        </div>
 
         <div className="card">
           <h2>📊 总体情况</h2>
@@ -988,6 +1704,9 @@ export default function App() {
     }
     return (
       <div className="app print-app">
+        <div className="no-print">
+          <PreviewBanner preview={preview} />
+        </div>
         <div className="print-toolbar no-print">
           <button className="back" onClick={() => setView({ name: 'home' })}>
             ← 回首页
@@ -1092,38 +1811,71 @@ export default function App() {
     )
   }
 
-  // ---------- 做题页（岛内与练功房共用同一套组件与语音） ----------
-  // 前面 home / practice / parent 已 early return；这里显式收窄，满足 TS。
-  if (view.name !== 'quiz' && view.name !== 'practice-quiz') return null
+  // ---------- 做题页（岛内、练功房、阶梯、错题重练共用同一套组件与语音） ----------
+  // 前面 home / practice / parent / medals / settings 已 early return；这里显式收窄，满足 TS。
+  if (view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review') return null
   const isPracticeQuiz = view.name === 'practice-quiz'
+  const isLadderQuiz = view.name === 'ladder-quiz'
+  const isWrongReview = view.name === 'wrong-review'
   const quizModule = view.name === 'quiz' ? view.module : 0
-  const quizIndex = view.name === 'quiz' ? view.index : practicePos
+  const quizIndex = view.name === 'quiz' ? view.index : isPracticeQuiz ? practicePos : isLadderQuiz ? lqPos : wrongPos
   const qs = view.name === 'quiz'
     ? questionsOfModule(quizModule)
-    : practiceQueue.map((id) => PRACTICE_ROOM.find((x) => x.id === id)!)
+    : isPracticeQuiz
+      ? practiceQueue.map((id) => PRACTICE_ROOM.find((x) => x.id === id)!)
+      : isLadderQuiz
+        ? lqQueue.map((id) => ladderQuestionById(id)!)
+        : wrongQueue.map((id) => questionById(id)!)
   const q = qs[quizIndex]
   const meta = view.name === 'quiz' ? moduleOf(q) : null
   const order = optionOrder.length === q.options.length ? optionOrder : q.options.map((_, i) => i)
   const practiceGroupMeta = isPracticeQuiz
     ? PRACTICE_GROUPS[(view.name === 'practice-quiz' ? view.group : 1) - 1]
     : null
-  // 练功房反馈分解图：仅 isPracticeQuiz；推导失败则不渲染、不报错、不画错图。
-  // 岛屿答题绝不加图。图示不另加语音（反馈朗读只读显式传入的字符串，不读 DOM）。
+  const ladderLevelDef = view.name === 'ladder-quiz' ? LADDER_LEVEL_MAP[view.level] : null
+  const ladderColor = ladderLevelDef
+    ? ladderLevelDef.line === 'add'
+      ? '#ff6b6b'
+      : ladderLevelDef.line === 'sub'
+        ? '#4dabf7'
+        : '#9775fa'
+    : '#ff922b'
+  // 反馈分解图：练功房题（组内推导）与阶梯题（练功房题组内推导、补题按关卡推导）；
+  // 推导失败则不渲染、不报错、不画错图。岛屿答题绝不加图。
+  // 图示不另加语音（反馈朗读只读显式传入的字符串，不读 DOM）。
   const bondDiagram = isPracticeQuiz
     ? deriveBondDiagram(q, view.name === 'practice-quiz' ? view.group : 0)
-    : null
+    : view.name === 'ladder-quiz'
+      ? q.id.startsWith('PR-')
+        ? deriveBondDiagram(q, Math.ceil(Number(q.id.slice(5)) / 12))
+        : q.id.startsWith('LD')
+          ? deriveDrillDiagram(q, view.level as DrillLevelId)
+          : null
+      : null
   const isLastPractice = isPracticeQuiz && practicePos + 1 >= practiceQueue.length
+  const isLastLadder = isLadderQuiz && lqPos + 1 >= lqQueue.length
+  const isLastWrong = isWrongReview && wrongPos + 1 >= wrongQueue.length
 
   return (
     <div className="app">
+      <PreviewBanner preview={preview} />
       <header className="quiz-header">
-        <button className="back" onClick={() => setView(isPracticeQuiz ? { name: 'practice' } : { name: 'home' })}>
-          ← {isPracticeQuiz ? '练功房' : '岛屿地图'}
+        <button
+          className="back"
+          onClick={() =>
+            setView(isPracticeQuiz ? { name: 'practice' } : { name: 'home' })
+          }
+        >
+          ← {isPracticeQuiz ? '练功房' : isLadderQuiz ? '升级之路' : isWrongReview ? '岛屿地图' : '岛屿地图'}
         </button>
         <span className="quiz-progress">
           {isPracticeQuiz && practiceGroupMeta
             ? `🔧 练功房 · 第 ${practiceGroupMeta.group} 组 ${practiceGroupMeta.name} · 第 ${practicePos + 1}/${practiceQueue.length} 题`
-            : `${meta?.emoji} ${meta?.name} · 第 ${quizIndex + 1}/${qs.length} 题`}
+            : isLadderQuiz && ladderLevelDef && view.name === 'ladder-quiz'
+              ? `🛤️ 升级之路 · ${ladderLevelDef.label} ${ladderLevelDef.name} · ${view.mode === 'quiz' ? '测验' : view.mode === 'review' ? '小复查' : '训练'} · 第 ${lqPos + 1}/${lqQueue.length} 题`
+              : isWrongReview && view.name === 'wrong-review'
+                ? `🔁 错题重练 · ${MODULES[view.module - 1].emoji} ${MODULES[view.module - 1].name} · 第 ${wrongPos + 1}/${wrongQueue.length} 题`
+                : `${meta?.emoji} ${meta?.name} · 第 ${quizIndex + 1}/${qs.length} 题`}
         </span>
       </header>
 
@@ -1134,7 +1886,13 @@ export default function App() {
             className={
               'quiz-dot' +
               (i === quizIndex ? ' current' : '') +
-              ((isPracticeQuiz ? practiceRound[item.id] : progress.answered[item.id]?.correct)
+              ((isPracticeQuiz
+                ? practiceRound[item.id]
+                : isLadderQuiz
+                  ? lqRound[item.id]
+                  : isWrongReview
+                    ? wrongRound[item.id]
+                    : progress.answered[item.id]?.correct)
                 ? ' done'
                 : '')
             }
@@ -1142,11 +1900,132 @@ export default function App() {
         ))}
       </div>
 
-      {!isPracticeQuiz && (
+      {view.name === 'quiz' ? (
         <p className="kbd-hint">⌨️ 键盘操作：按 1–4 或 A–D 选答案 · Enter 下一题 · H 看提示 · ← → 换题</p>
+      ) : (
+        <p className="kbd-hint">⌨️ 键盘操作：按 1–4 或 A–D 选答案 · Enter 下一题 · H 看提示</p>
       )}
 
-      {isPracticeQuiz && practiceResult ? (
+      {isLadderQuiz && lqResult ? (
+        <div className="card quiz-card" data-testid="ladder-result">
+          {lqResult.mode === 'train' ? (
+            <>
+              <h2 className="quiz-title">
+                {levelTrainingDone(ladder, lqResult.level) ? '🎉 训练完成！' : '训练进行中'}
+              </h2>
+              <p className="quiz-story">
+                {LADDER_LEVEL_MAP[lqResult.level].label} {LADDER_LEVEL_MAP[lqResult.level].name}：
+                已练 {levelTrainingCount(ladder, lqResult.level)}/{poolIdsOfLevel(lqResult.level).length} 题
+                {levelTrainingDone(ladder, lqResult.level) ? '，可以参加测验了（10 道，答对 8 道过关）。' : '，每题至少练 1 次才能参加测验。'}
+              </p>
+              {levelTrainingDone(ladder, lqResult.level) ? (
+                <button className="primary" data-testid="ladder-result-quiz" onClick={() => openLadder(lqResult.level, 'quiz')}>
+                  开始测验 ▶
+                </button>
+              ) : (
+                <button className="primary" onClick={() => openLadder(lqResult.level, 'train')}>
+                  继续训练 ▶
+                </button>
+              )}
+            </>
+          ) : lqResult.mode === 'review' ? (
+            <>
+              <h2 className="quiz-title">
+                {lqResult.correct >= REVIEW_PASS_SCORE ? '✨ 保持闪亮！' : '📖 待复习'}
+              </h2>
+              <p className="quiz-story">
+                小复查答对 {lqResult.correct}/{lqResult.total} 题
+                {lqResult.correct >= REVIEW_PASS_SCORE
+                  ? '，勋章继续闪亮，7 天后再来复查。'
+                  : '，还差一点，勋章先变暗为“待复习”，不收回；重练后随时可以再复查。'}
+              </p>
+              {lqResult.correct < REVIEW_PASS_SCORE && (
+                <button className="primary" onClick={() => openLadder(lqResult.level, 'train', lqResult.wrongIds)}>
+                  回训练重练错题 ▶
+                </button>
+              )}
+              <button className="primary" data-testid="ladder-result-review-again" onClick={() => openLadder(lqResult.level, 'review')}>
+                再复查一次
+              </button>
+            </>
+          ) : lqResult.correct >= 8 ? (
+            <>
+              <h2 className="quiz-title">🎉 通过啦！</h2>
+              <p className="quiz-story">
+                {LADDER_LEVEL_MAP[lqResult.level].label} {LADDER_LEVEL_MAP[lqResult.level].name}测验答对{' '}
+                {lqResult.correct}/{lqResult.total} 题，获得
+                {MEDALS.find((m) => m.id === LADDER_LEVEL_MAP[lqResult.level].medalId)?.name ?? ''}勋章！
+              </p>
+              {(() => {
+                const line = LADDER_LEVEL_MAP[lqResult.level].line === 'add' ? ADD_LINE : SUB_LINE
+                const idx = line.indexOf(lqResult.level)
+                const next = idx >= 0 && idx + 1 < line.length ? line[idx + 1] : null
+                return next ? (
+                  <button className="primary" data-testid="ladder-result-next" onClick={() => openLadder(next, 'train')}>
+                    下一关：{LADDER_LEVEL_MAP[next].label} {LADDER_LEVEL_MAP[next].name} ▶
+                  </button>
+                ) : null
+              })()}
+              <button className="parent-link" onClick={() => setView({ name: 'medals' })}>
+                去勋章墙看看 →
+              </button>
+            </>
+          ) : (
+            <>
+              <h2 className="quiz-title">差一点点！再练练错的几道题</h2>
+              <p className="quiz-story">
+                {LADDER_LEVEL_MAP[lqResult.level].label}测验答对 {lqResult.correct}/{lqResult.total} 题，
+                答对 8 道才通过；失败不罚，随时可以重考，重考重新随机抽 10 道。
+              </p>
+              <div className="ladder-wrong-list">
+                {lqResult.wrongIds.map((id) => {
+                  const wq = ladderQuestionById(id)
+                  if (!wq) return null
+                  const wd = wq.id.startsWith('PR-')
+                    ? deriveBondDiagram(wq, Math.ceil(Number(wq.id.slice(5)) / 12))
+                    : wq.id.startsWith('LD')
+                      ? deriveDrillDiagram(wq, lqResult.level as DrillLevelId)
+                      : null
+                  return (
+                    <div key={id} className="ladder-wrong-item">
+                      <p><b>{wq.title}</b>：正确答案是 {wq.options[wq.answer]}</p>
+                      <p className="muted">{wq.explain}</p>
+                      {wd && <BondDiagram data={wd} color={ladderColor} label="分解图" />}
+                    </div>
+                  )
+                })}
+              </div>
+              <button className="primary" data-testid="ladder-result-retrain" onClick={() => openLadder(lqResult.level, 'train', lqResult.wrongIds)}>
+                回训练重练错题 ▶
+              </button>
+              <button className="primary" data-testid="ladder-result-retry" onClick={() => openLadder(lqResult.level, 'quiz')}>
+                再考一次
+              </button>
+            </>
+          )}
+          <button className="parent-link" onClick={() => setView({ name: 'home' })}>
+            回首页 →
+          </button>
+        </div>
+      ) : isWrongReview && wrongResult ? (
+        <div className="card quiz-card" data-testid="wrong-review-result">
+          <h2 className="quiz-title">
+            {wrongResult.correct === wrongResult.total ? '🎉 错题全都练对啦！' : '错题重练完成'}
+          </h2>
+          <p className="quiz-story">
+            {MODULES[wrongResult.module - 1].name}：答对 {wrongResult.correct}/{wrongResult.total} 题，
+            答对的题记录已更新。
+          </p>
+          {islandWrongIds(wrongResult.module).length > 0 && (
+            <button className="primary" onClick={() => openWrongReview(wrongResult.module)}>
+              再练剩下的 {islandWrongIds(wrongResult.module).length} 道错题 ▶
+            </button>
+          )}
+          <button className="parent-link" onClick={() => setView({ name: 'home' })}>
+            回首页 →
+          </button>
+        </div>
+      ) : isPracticeQuiz && practiceResult ? (
         <div className="card quiz-card">
           <h2 className="quiz-title">
             {practiceResult.correct >= 10
@@ -1225,7 +2104,7 @@ export default function App() {
                 <div>❌ 答错了，正确答案是 {q.options[q.answer]}</div>
                 <div className="explain">{stripWrongPrefix(q.explain)}</div>
                 {bondDiagram && (
-                  <BondDiagram data={bondDiagram} color={practiceGroupMeta?.color ?? '#ff922b'} label="分解图" />
+                  <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />
                 )}
               </div>
             )}
@@ -1235,9 +2114,9 @@ export default function App() {
                 <div className="praise">{praise}</div>
                 <div className="explain">{q.explain}</div>
                 {bondDiagram && (
-                  <BondDiagram data={bondDiagram} color={practiceGroupMeta?.color ?? '#ff922b'} label="分解图" />
+                  <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />
                 )}
-                {!isPracticeQuiz && <div className="stars-earned">⭐ 加 1 颗星星</div>}
+                {!isPracticeQuiz && !isLadderQuiz && <div className="stars-earned">⭐ 加 1 颗星星</div>}
               </div>
             )}
 
@@ -1254,9 +2133,17 @@ export default function App() {
                   ? isLastPractice
                     ? '完成本组 ▶'
                     : '下一题 ▶'
-                  : quizIndex + 1 < qs.length
-                    ? '下一题 ▶'
-                    : '回到岛屿地图 🏝️'}
+                  : isLadderQuiz
+                    ? isLastLadder
+                      ? '看结果 ▶'
+                      : '下一题 ▶'
+                    : isWrongReview
+                      ? isLastWrong
+                        ? '看结果 ▶'
+                        : '下一题 ▶'
+                      : quizIndex + 1 < qs.length
+                        ? '下一题 ▶'
+                        : '回到岛屿地图 🏝️'}
               </button>
             )}
           </div>

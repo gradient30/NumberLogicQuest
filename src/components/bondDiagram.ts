@@ -382,3 +382,143 @@ export function deriveBondDiagram(q: Question, group: number): BondDiagramData |
   const r = tryDeriveBondDiagram(q, group)
   return 'data' in r ? r.data : null
 }
+
+// ---------- 阶梯补题（LD01–LD62）的分解图 ----------
+// 与练功房同一规则：3 步链 拆 → 算 → 合，数字全部从 explain 的核心等式与
+// 答案验算得出，任一步对不上就返回 null（调用处只显示讲解，不画错图）。
+// 核心等式取 explain 里最后一个“A 加/减 B 等于 C”；story 里的数字须按顺序
+// 包含 A、B（故事数字多于两数时按子序列校验）；数字卡片 visual 为 numbers
+// 时须正好是 [A, B]；正确答案须为纯数字且等于 C。
+
+export type DrillLevelId = 'L2A' | 'L3S' | 'L4A' | 'L4S' | 'L7A' | 'L7S' | 'L10A' | 'L10S'
+
+function drillCore(q: Question): { a: number; op: '+' | '-'; b: number; c: number } | { error: string } {
+  const matches = [...q.explain.matchAll(/(\d+)\s*(加|减)\s*(\d+)\s*等于\s*(\d+)/g)]
+  if (matches.length === 0) return { error: `explain 里没有“加/减…等于…”核心等式：${q.explain}` }
+  const m = matches[matches.length - 1]
+  const a = Number(m[1])
+  const op = (m[2] === '加' ? '+' : '-') as '+' | '-'
+  const b = Number(m[3])
+  const c = Number(m[4])
+  if (op === '+' ? a + b !== c : a - b !== c) {
+    return { error: `核心等式 ${a} ${op} ${b} 等于 ${c} 验算不对` }
+  }
+  const aNum = answerNumber(q)
+  if (aNum === null || aNum !== c) {
+    return { error: `正确答案应为 ${c}，实际选项为 ${q.options[q.answer]}` }
+  }
+  const nums = storyNumbers(q)
+  if (nums.length > 0) {
+    // A、B 按顺序出现在 story 数字里（子序列；故事可含额外数字，如天数）
+    let ai = nums.indexOf(a)
+    if (ai === -1) return { error: `story 数字里没有 ${a}：${JSON.stringify(nums)}` }
+    const bi = nums.indexOf(b, ai + 1)
+    if (bi === -1 && b !== a) return { error: `story 数字里 ${a} 之后没有 ${b}：${JSON.stringify(nums)}` }
+    if (bi === -1 && b === a && nums.filter((n) => n === a).length < 2) {
+      return { error: `story 数字里 ${a} 只出现 1 次，应出现 2 次：${JSON.stringify(nums)}` }
+    }
+  }
+  const vis = visualNumbers(q)
+  if (vis && !sameNums(vis, [a, b])) return { error: `数字卡片应为 [${a}, ${b}]，实际 ${JSON.stringify(q.visual)}` }
+  return { a, op, b, c }
+}
+
+function drillSteps(
+  q: Question,
+  levelId: DrillLevelId,
+): { data: BondDiagramData } | { error: string } {
+  if (!/^LD\d+$/.test(q.id)) return { error: `不是补题题号 LD01–LD62：${q.id}` }
+  const core = drillCore(q)
+  if ('error' in core) return core
+  const { a, op, b, c } = core
+  const group = 0
+  const mk = (steps: [BondStep, BondStep, BondStep]): { data: BondDiagramData } => ({
+    data: { questionId: q.id, group, steps },
+  })
+  const resultStep = (n: 1 | 2 | 3): BondStep => ({ no: n, kind: 'result', title: '答案', resultText: `答案是 ${c}` })
+  if (levelId === 'L2A') {
+    if (op !== '+') return { error: `L2加应为加法，实际 ${a} ${op} ${b}` }
+    return mk([
+      { no: 1, kind: 'split', title: `拆 ${c}`, tree: { whole: c, left: a, right: b } },
+      { no: 2, kind: 'equation', title: '合起来', equation: { a, op: '+', b, result: c } },
+      resultStep(3),
+    ])
+  }
+  if (levelId === 'L3S') {
+    if (op !== '-') return { error: `L3减应为减法，实际 ${a} ${op} ${b}` }
+    return mk([
+      { no: 1, kind: 'split', title: `拆 ${a}`, tree: { whole: a, left: b, right: c } },
+      { no: 2, kind: 'equation', title: '算一算', equation: { a, op: '-', b, result: c } },
+      resultStep(3),
+    ])
+  }
+  if (levelId === 'L4A' || levelId === 'L4S') {
+    if (a < 11 || a > 19 || b > 9) return { error: `${levelId} 应为十几加/减一位数，实际 ${a} ${op} ${b}` }
+    if (levelId === 'L4A' && op !== '+') return { error: `L4加应为加法` }
+    if (levelId === 'L4S' && op !== '-') return { error: `L4减应为减法` }
+    const ones = a - 10
+    const mid = op === '+' ? ones + b : ones - b
+    if (mid < 0 || mid > 9) return { error: `个位 ${ones} ${op} ${b} 等于 ${mid}，不在 0–9` }
+    if (10 + mid !== c) return { error: `10 加 ${mid} 不等于 ${c}` }
+    return mk([
+      { no: 1, kind: 'split', title: `拆 ${a}`, tree: { whole: a, left: 10, right: ones } },
+      { no: 2, kind: 'equation', title: '算个位', equation: { a: ones, op, b, result: mid } },
+      { no: 3, kind: 'equation', title: '合起来', equation: { a: 10, op: '+', b: mid, result: c } },
+    ])
+  }
+  if (levelId === 'L7A' || levelId === 'L7S') {
+    const isTens = (n: number) => n % 10 === 0
+    if (levelId === 'L7A' && op !== '+') return { error: `L7加应为加法` }
+    if (levelId === 'L7S' && op !== '-') return { error: `L7减应为减法` }
+    if (!isTens(b) && !isTens(a)) return { error: `L7 应含整十数，实际 ${a} ${op} ${b}` }
+    if (isTens(a) && isTens(b)) {
+      return mk([
+        { no: 1, kind: 'split', title: `拆 ${c}`, tree: { whole: c, left: a, right: b } },
+        { no: 2, kind: 'equation', title: '算一算', equation: { a, op, b, result: c } },
+        resultStep(3),
+      ])
+    }
+    const two = isTens(b) ? a : b
+    const tens = Math.floor(two / 10) * 10
+    const ones = two % 10
+    return mk([
+      { no: 1, kind: 'split', title: `拆 ${two}`, tree: { whole: two, left: tens, right: ones } },
+      { no: 2, kind: 'equation', title: '算一算', equation: { a, op, b, result: c } },
+      resultStep(3),
+    ])
+  }
+  // L10加 / L10减：两位数加/减两位数，分两步：先加/减整十数，再加/减一位数。
+  const bTens = Math.floor(b / 10) * 10
+  const bOnes = b % 10
+  if (a < 10 || a > 99 || b < 10 || b > 99) return { error: `L10 应为两位数加/减两位数，实际 ${a} ${op} ${b}` }
+  const mid = op === '+' ? a + bTens : a - bTens
+  if (mid < 0 || mid > 99) return { error: `第一步 ${a} ${op} ${bTens} 等于 ${mid}，超出 0–99` }
+  if (op === '+' ? mid + bOnes !== c : mid - bOnes !== c) {
+    return { error: `第二步 ${mid} ${op} ${bOnes} 不等于 ${c}` }
+  }
+  return mk([
+    { no: 1, kind: 'split', title: `拆 ${b}`, tree: { whole: b, left: bTens, right: bOnes } },
+    { no: 2, kind: 'equation', title: op === '+' ? '先加整十' : '先减整十', equation: { a, op, b: bTens, result: mid } },
+    { no: 3, kind: 'equation', title: op === '+' ? '再加个位' : '再减个位', equation: { a: mid, op, b: bOnes, result: c } },
+  ])
+}
+
+/** 推导一道阶梯补题的 3 步分解图；失败返回 null（调用处只显示讲解）。 */
+export function deriveDrillDiagram(q: Question, levelId: DrillLevelId): BondDiagramData | null {
+  try {
+    const r = drillSteps(q, levelId)
+    return 'data' in r ? r.data : null
+  } catch {
+    return null
+  }
+}
+
+/** 供检查脚本用：返回失败原因。 */
+export function tryDeriveDrillDiagram(q: Question, levelId: DrillLevelId): BondDeriveResult {
+  try {
+    const r = drillSteps(q, levelId)
+    return 'data' in r ? r : { error: r.error }
+  } catch (e) {
+    return { error: String(e) }
+  }
+}

@@ -15,6 +15,7 @@ const DIST = path.join(ROOT, 'dist')
 const DATA_DIR = path.join(ROOT, 'src', 'data')
 
 const PRACTICE_KEY = 'number-logic-quest-practice-v1'
+const PRACTICE_ALL_DONE = { answered: {}, groups: { 1: { done: true, correct: 12 }, 2: { done: true, correct: 12 }, 3: { done: true, correct: 12 }, 4: { done: true, correct: 12 }, 5: { done: true, correct: 12 } }, lastPlayedAt: null }
 const ISLAND_KEY = 'number-logic-quest-progress-v1'
 
 const MOCK_VOICES = [
@@ -404,8 +405,9 @@ async function main() {
   }
 
   // ⑥ 答题页与打印页不显示顶部导航；岛内答错反馈仍无“太棒了”前缀
+  // 今日站按设计 §7 先指练功房：本块要进岛题，播种练功房全 done
   {
-    const { ctx, page } = await newPage()
+    const { ctx, page } = await newPage({ presetPractice: PRACTICE_ALL_DONE })
     try {
       await check('⑥a 答题页不显示顶部导航，答错反馈无太棒了前缀', async () => {
         await gotoHome(page, base)

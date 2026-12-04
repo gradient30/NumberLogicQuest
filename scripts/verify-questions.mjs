@@ -251,6 +251,73 @@ for (const f of readdirSync(dir).filter((x) => /^m\d{2}\.ts$/.test(x))) {
 console.log(`\n总数: ${total} 题（目标 400）`)
 console.log('分模块:', JSON.stringify(perModule))
 if (total !== 400) errors.push(`总数 ${total} ≠ 400`)
+
+// ---------- 阶梯补题 62 道（设计稿 §2.2）：直接 import，不走岛题的模块循环 ----------
+// 补题形状与岛题不同：id LD01–LD62、module 0、level 为关卡名（'L2加' 等，
+// LadderDrill extends Omit<Question,'level'>）；星级映射在 App 接线时做
+// （L2/L3≈1 星、L4≈2 星、L7≈2 星、L10≈3 星），本脚本只核对题面与分解图。
+const { LADDER_DRILLS } = await import('../src/data/ladderDrills.ts')
+const { tryDeriveDrillDiagram } = await import('../src/components/bondDiagram.ts')
+const DRILL_LEVEL_TO_ID = {
+  'L2加': 'L2A', 'L3减': 'L3S', 'L4加': 'L4A', 'L4减': 'L4S',
+  'L7加': 'L7A', 'L7减': 'L7S', 'L10加': 'L10A', 'L10减': 'L10S',
+}
+const EXPECTED_DRILLS = { 'L2加': 10, 'L3减': 10, 'L4加': 10, 'L4减': 10, 'L7加': 4, 'L7减': 6, 'L10加': 6, 'L10减': 6 }
+let drillsTotal = 0
+const drillCounts = {}
+if (!Array.isArray(LADDER_DRILLS) || LADDER_DRILLS.length !== 62) {
+  errors.push(`补题应为 62 道，实际 ${LADDER_DRILLS?.length}`)
+} else {
+  LADDER_DRILLS.forEach((q, i) => {
+    const tag = `ladderDrills #${i + 1} (${q.id || '无id'})`
+    const expectId = `LD${String(i + 1).padStart(2, '0')}`
+    if (q.id !== expectId) errors.push(`${tag}: id 应为 ${expectId}`)
+    if (q.module !== 0) errors.push(`${tag}: module 应为 0，实际 ${q.module}`)
+    if (!EXPECTED_DRILLS[q.level]) errors.push(`${tag}: level 应为 8 个关卡名之一，实际 ${q.level}`)
+    drillCounts[q.level] = (drillCounts[q.level] || 0) + 1
+    drillsTotal++
+    for (const f of ['title', 'story', 'question', 'hint', 'explain', 'skill']) {
+      if (!q[f] || typeof q[f] !== 'string') errors.push(`${tag}: 字段 ${f} 缺失`)
+    }
+    if (!Array.isArray(q.options) || q.options.length !== 3) errors.push(`${tag}: options 应为 3 个`)
+    else {
+      if (new Set(q.options).size !== q.options.length) errors.push(`${tag}: options 有重复`)
+      if (!Number.isInteger(q.answer) || q.answer < 0 || q.answer >= 3) errors.push(`${tag}: answer 下标非法`)
+    }
+    const storySentences = (q.story || '').split(/[。！？]/).filter((s) => s.trim()).length
+    if (storySentences !== 1) errors.push(`${tag}: story 应为 1 句，实际 ${storySentences} 句`)
+    if (!/因为/.test(q.explain || '') || !/所以/.test(q.explain || '')) errors.push(`${tag}: explain 缺少“因为…所以…”推理链`)
+    const nums = ((q.story || '') + ' ' + (q.question || '') + ' ' + (q.explain || '') + ' ' + (q.options || []).join(' ')).match(/\d+/g) || []
+    for (const n of nums) if (Number(n) > 100) errors.push(`${tag}: 数字 ${n} 超过 100`)
+    const ansText = q.options?.[q.answer] || ''
+    if (ansText) {
+      const escRe = ansText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      if (new RegExp(`(?<!\\d)${escRe}(?!\\d)`).test(q.hint || '')) errors.push(`${tag}: hint 疑似泄露正确答案选项`)
+    }
+    // 核心等式验算：explain 最后一个“A 加/减 B 等于 C”须成立且等于正确答案
+    const eqs = [...(q.explain || '').matchAll(/(\d+)\s*(加|减)\s*(\d+)\s*等于\s*(\d+)/g)]
+    if (eqs.length === 0) errors.push(`${tag}: explain 里没有核心等式`)
+    else {
+      const m = eqs[eqs.length - 1]
+      const a = Number(m[1]), b = Number(m[3]), c = Number(m[4])
+      const expect = m[2] === '加' ? a + b : a - b
+      if (expect !== c) errors.push(`${tag}: 核心等式 ${a}${m[2]}${b} 等于 ${c} 验算不对`)
+      if (ansText !== String(c)) errors.push(`${tag}: 正确答案应为 ${c}，实际选项为 ${ansText}`)
+    }
+    // 分解图：按关卡推导，须与 explain 核对通过（推导失败即报错，不静默跳过）
+    const levelId = DRILL_LEVEL_TO_ID[q.level]
+    if (levelId) {
+      const r = tryDeriveDrillDiagram(q, levelId)
+      if (!('data' in r)) errors.push(`${tag}: 分解图推导失败：${r.error}`)
+    }
+  })
+  for (const [lv, n] of Object.entries(EXPECTED_DRILLS)) {
+    if (drillCounts[lv] !== n) errors.push(`补题 ${lv} 应为 ${n} 道，实际 ${drillCounts[lv] ?? 0}`)
+  }
+  console.log(`ladderDrills: ${drillsTotal} 题 (${JSON.stringify(drillCounts)})`)
+}
+console.log(`\n岛题 + 补题总数: ${total + drillsTotal} 题（目标 462 = 400 + 62）`)
+if (total + drillsTotal !== 462) errors.push(`岛题 + 补题总数 ${total + drillsTotal} ≠ 462`)
 if (totalLevels[1] !== 128 || totalLevels[2] !== 156 || totalLevels[3] !== 116) errors.push(`难度总量应为 L1=128 L2=156 L3=116，实际 L1=${totalLevels[1]} L2=${totalLevels[2]} L3=${totalLevels[3]}`)
 for (let m = 1; m <= 10; m++) if (perModule[m] !== 40) errors.push(`模块 ${m} 为 ${perModule[m] ?? 0} 题`)
 

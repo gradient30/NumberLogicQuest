@@ -408,3 +408,94 @@ button:focus-visible {
   .print-explain { font-size: 11pt; color: #333; margin: 6pt 0 0; line-height: 1.5; }
   a { color: #000; text-decoration: none; }
 }
+
+/* ---- 升级之路（设计稿 §7.1）：两条平行路径 + 节点三态 ---- */
+.ladder-card { padding: 20px; }
+.ladder-next { font-size: 21px; font-weight: 700; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ladder-next .primary { width: auto; min-height: 56px; padding: 10px 22px; font-size: 20px; }
+.ladder-start { margin: 12px 0; }
+.ladder-start .ladder-node { width: 100%; }
+.ladder-lines { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.ladder-line h3 { font-size: 19px; margin: 8px 0; }
+.ladder-add h3 { color: #e03131; }
+.ladder-sub h3 { color: #1971c2; }
+.ladder-node {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  width: 100%; text-align: left; min-height: 0; padding: 14px;
+  border-radius: 20px; margin-bottom: 10px;
+}
+.ladder-node-label { font-size: 19px; font-weight: 800; }
+.ladder-node-name { font-size: 16px; font-weight: 700; line-height: 1.4; }
+.ladder-node-state { font-size: 15px; font-weight: 700; }
+.ladder-node-progress { font-size: 14px; color: var(--muted); line-height: 1.5; }
+.ladder-passed { border-color: #69db7c; background: #ebfbee; }
+.ladder-current { border-color: #ffd43b; background: #fff9db; animation: ladder-pulse 1.6s ease-in-out infinite; }
+@keyframes ladder-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 159, 0, 0.35); }
+  50% { box-shadow: 0 0 0 8px rgba(245, 159, 0, 0); }
+}
+.ladder-locked { border-color: var(--line); background: #f1f3f5; opacity: 0.75; }
+.ladder-end { margin-top: 4px; }
+.ladder-end .ladder-node { width: 100%; }
+
+/* ---- 勋章墙横条与整页（设计稿 §7.2）：内联 SVG 图标 ---- */
+.medal-strip {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  width: 100%; text-align: left; margin: 16px 0;
+  background: #fff7e6; border-color: #ffe1a8; min-height: 76px;
+}
+.medal-strip-count { font-size: 22px; font-weight: 800; }
+.medal-strip-next { font-size: 17px; color: var(--muted); flex: 1; }
+.medal-strip-go { font-size: 18px; font-weight: 800; color: #e67700; }
+.medal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 8px; }
+.medal-card {
+  background: #fff; border: 2px solid var(--line); border-radius: 22px;
+  padding: 16px 12px; text-align: center; box-shadow: var(--shadow);
+}
+.medal-card.earned { border-color: #ffd43b; background: #fffdf5; }
+.medal-card.dimmed { border-color: #adb5bd; background: #f1f3f5; }
+.medal-icon { width: 64px; height: 64px; }
+.medal-name { font-size: 19px; font-weight: 800; margin-top: 6px; }
+.medal-state { font-size: 15px; color: var(--muted); line-height: 1.6; margin-top: 4px; }
+.medal-card .chip-btn { margin-top: 10px; font-size: 16px; min-height: 52px; }
+
+/* ---- 家长预览横条（顶部常驻） ---- */
+.preview-banner {
+  background: #fff3bf; border: 2px solid #ffd43b; border-radius: 16px;
+  padding: 10px 16px; margin: 12px 0 0; font-size: 19px; font-weight: 800;
+  color: #7a5b00; text-align: center;
+}
+
+/* ---- 岛屿锁态与错题重练 ---- */
+.module-card-wrap { display: flex; flex-direction: column; gap: 8px; }
+.module-card-wrap .module-card { width: 100%; height: 100%; }
+.module-card-wrap.locked .module-card { opacity: 0.7; background: #f1f3f5; }
+.module-card-wrap.current .module-card { border-color: #ffd43b; box-shadow: 0 0 0 3px rgba(245, 159, 0, 0.25); }
+.module-lock { display: block; margin-top: 8px; font-size: 15px; font-weight: 700; color: var(--muted); line-height: 1.5; }
+.module-current { display: block; margin-top: 8px; font-size: 15px; font-weight: 800; color: #e67700; }
+.module-preview { display: inline-block; margin-top: 8px; font-size: 14px; font-weight: 800; color: #1971c2; background: #e7f5ff; border-radius: 99px; padding: 2px 10px; }
+.wrong-review-btn { width: 100%; }
+.lock-notice { background: #fff9db; border-color: #ffd43b; }
+.lock-notice p { font-size: 19px; font-weight: 700; margin: 0 0 10px; }
+.lock-notice .primary { width: auto; min-height: 56px; padding: 10px 22px; margin-right: 8px; }
+
+/* ---- 测验失败的错题回顾 ---- */
+.ladder-wrong-list { text-align: left; margin: 12px 0; }
+.ladder-wrong-item { border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-bottom: 10px; background: #f8fbff; }
+.ladder-wrong-item p { margin: 4px 0; }
+.ladder-wrong-item .bond-diagram { margin: 8px 0 0; }
+
+/* ---- 家长设置节 ---- */
+.preview-toggle { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 700; margin: 12px 0; }
+.preview-toggle input { width: 28px; height: 28px; }
+.adult-check { background: #f8fbff; border: 2px solid var(--line); border-radius: 18px; padding: 14px; margin: 10px 0; }
+.adult-check p { font-size: 20px; font-weight: 700; margin: 0 0 10px; }
+.adult-check input[type="number"] { font-size: 22px; padding: 12px 14px; border-radius: 14px; border: 2px solid var(--line); width: 140px; margin-right: 8px; }
+.adult-check .primary { width: auto; min-height: 56px; padding: 10px 22px; }
+.adult-check-error { color: #c92a2a; font-weight: 700; margin-top: 8px; }
+.chip-btn.danger { border-color: #ffc9c9; color: #c92a2a; background: #fff5f5; }
+
+@media (min-width: 1024px) {
+  .medal-grid { grid-template-columns: repeat(4, 1fr); }
+  .ladder-lines { gap: 20px; }
+}
