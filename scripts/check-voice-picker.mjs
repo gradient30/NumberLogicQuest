@@ -134,6 +134,12 @@ async function pageErrors(page) {
 
 async function gotoHome(page, base) {
   await page.goto(base, { waitUntil: 'domcontentloaded' })
+  // 声音选择器已搬到设置页：首页只等导航出现
+  await page.waitForSelector('[data-testid="topnav"]', { timeout: 5000 })
+}
+async function gotoSettings(page, base) {
+  await gotoHome(page, base)
+  await page.locator('[data-testid="nav-settings"]').click()
   await page.waitForSelector('[data-testid="voice-picker"]', { timeout: 5000 })
 }
 async function openFirstQuiz(page) {
@@ -228,7 +234,7 @@ async function main() {
     const { ctx, page } = await newPage()
     try {
       await check('① 选择器列出中文语音（zh_CN 归一化、去重、过滤英文）', async () => {
-        await gotoHome(page, base)
+        await gotoSettings(page, base)
         await page.waitForFunction(
           () => document.querySelectorAll('[data-testid="voice-row"]').length > 0,
           { timeout: 5000 },
@@ -273,11 +279,16 @@ async function main() {
         const saved = await page.evaluate((k) => window.localStorage.getItem(k), VOICE_STORAGE_KEY)
         assert(saved === TAIWAN_VOICE, `保存的语音名不符：${saved}`)
         await page.reload({ waitUntil: 'domcontentloaded' })
+        // 刷新后视图回到首页，需重新点导航进设置
+        await page.locator('[data-testid="nav-settings"]').click()
         await page.waitForSelector('[data-testid="voice-row"].selected', { timeout: 5000 })
         const sel = await page.$eval('[data-testid="voice-row"].selected', (el) =>
           el.getAttribute('data-voice-name'),
         )
         assert(sel === TAIWAN_VOICE, `刷新后选中项不符：${sel}`)
+        // 做题在首页：先点导航回首页
+        await page.locator('[data-testid="nav-home"]').click()
+        await page.locator('button', { hasText: '开始探险' }).first().waitFor({ timeout: 5000 })
         await openFirstQuiz(page)
         const before = await spokenCount(page)
         await page.locator('.speak-btn').click()
@@ -316,9 +327,12 @@ async function main() {
     const { ctx, page } = await newPage('不存在的语音')
     try {
       await check('⑤ 保存语音不存在时回落默认、不报错', async () => {
-        await gotoHome(page, base)
+        await gotoSettings(page, base)
         const note = await page.locator('[data-testid="voice-picker"]').innerText()
         assert(note.includes('找不到了'), '应提示已选语音在本设备上找不到')
+        // 做题在首页：先点导航回首页
+        await page.locator('[data-testid="nav-home"]').click()
+        await page.locator('button', { hasText: '开始探险' }).first().waitFor({ timeout: 5000 })
         await openFirstQuiz(page)
         const before = await spokenCount(page)
         await page.locator('.speak-btn').click()
@@ -398,7 +412,7 @@ async function main() {
     try {
       await check('⑧b 练功房做题流程回归（答错、答对各一次）', async () => {
         await gotoHome(page, base)
-        await page.locator('button', { hasText: '进练功房' }).first().click()
+        await page.locator('[data-testid="nav-practice"]').click()
         await page.waitForSelector('.module-grid', { timeout: 5000 })
         await page.locator('.module-card', { hasText: '补数对' }).first().click()
         await page.waitForSelector('.quiz-title', { timeout: 5000 })

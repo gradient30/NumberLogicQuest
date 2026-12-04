@@ -39,6 +39,7 @@ type View =
   | { name: 'practice-quiz'; group: number }
   | { name: 'parent' }
   | { name: 'print' }
+  | { name: 'settings' }
 
 // ---------- 练功房：五组各 12 题（PRACTICE_ROOM 顺序切片），不计入 400 题 ----------
 const PRACTICE_GROUPS = [
@@ -153,7 +154,7 @@ function Visual({ q }: { q: Question }) {
   )
 }
 
-// ---------- Web 端顶部导航（宽屏显示，手机隐藏） ----------
+// ---------- 顶部导航（所有宽度都显示；答题页与打印页不渲染） ----------
 function TopNav({
   onNav,
   stars,
@@ -164,14 +165,15 @@ function TopNav({
   correct: number
 }) {
   return (
-    <nav className="topnav">
+    <nav className="topnav" data-testid="topnav">
       <button className="topnav-logo" onClick={() => onNav({ name: 'home' })}>
         🏝️ 数字探险岛
       </button>
       <div className="topnav-links">
-        <button onClick={() => onNav({ name: 'home' })}>🏠 首页</button>
-        <button onClick={() => onNav({ name: 'parent' })}>👨‍👩‍👧 家长报告</button>
-        <button onClick={() => onNav({ name: 'print' })}>🖨️ 打印练习卷</button>
+        <button data-testid="nav-home" onClick={() => onNav({ name: 'home' })}>🏠 首页</button>
+        <button data-testid="nav-practice" onClick={() => onNav({ name: 'practice' })}>🔧 练功房</button>
+        <button data-testid="nav-parent" onClick={() => onNav({ name: 'parent' })}>👨‍👩‍👧 家长报告</button>
+        <button data-testid="nav-settings" onClick={() => onNav({ name: 'settings' })}>⚙️ 设置</button>
       </div>
       <span className="topnav-stats">
         ⭐ {stars} · ✅ {correct}/400
@@ -213,7 +215,7 @@ function ProgressRing({ done, total }: { done: number; total: number }) {
   )
 }
 
-// ---------- 朗读声音选择器（首页“先练方法”卡片下方） ----------
+// ---------- 朗读声音选择器（设置页“语音”节） ----------
 // 上半区云端声音不依赖 speechSynthesis：无系统语音的设备也照常显示可用；
 // 下半区系统语音列表只在 supported 时渲染（不支持时显示提示，不阻塞云声音）。
 // 上半区：云端声音（晓晓 / 云扬 / marin，缓存音频优先，取不到时按链自动兜底，
@@ -698,41 +700,6 @@ export default function App() {
           )}
         </div>
 
-        <div className="card practice-card">
-          <h2>🔧 先练方法</h2>
-          <p className="muted">练功房：凑十法和破十法，先练熟再进岛</p>
-          <p className="muted">建议顺序：补数 → 拆数 → 凑十 → 破十 → 两位数进位退位</p>
-          {practiceAllDone ? (
-            <p className="big-line">🎉 方法练完了，去第 9 岛试试。</p>
-          ) : (
-            <p className="big-line">
-              已练完 <b>{practiceDoneCount}</b>/5 组 · 答对 <b>{practiceCorrectTotal}</b>/60 题
-            </p>
-          )}
-          {PRACTICE_GROUPS.map((g) => {
-            const correct = practiceGroupCorrect(g.group)
-            const done = practiceProgress.groups[g.group]?.done
-            return (
-              <div key={g.group} className="rate-row">
-                <span className="rate-name">
-                  {g.emoji} {g.name}
-                </span>
-                <div className="rate-bar">
-                  <div style={{ width: `${(correct / 12) * 100}%`, background: g.color }} />
-                </div>
-                <span className="rate-num">
-                  {done ? '✅ 已练完' : `${correct}/12 题`}
-                </span>
-              </div>
-            )
-          })}
-          <button className="primary" onClick={() => setView({ name: 'practice' })}>
-            进练功房 ▶
-          </button>
-        </div>
-
-        <VoicePicker supported={speechSupported} />
-
         <h2 className="section-title">🗺️ 探险地图 · 10 个岛屿</h2>
         <div className="module-grid">
           {MODULES.map((m) => {
@@ -848,6 +815,26 @@ export default function App() {
           </p>
           <p className="muted">练功房进度只保存在本机，不计入 400 题，也不上传云端。</p>
         </div>
+      </div>
+    )
+  }
+
+  // ---------- 设置 ----------
+  if (view.name === 'settings') {
+    return (
+      <div className="app">
+        <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <header className="page-header">
+          <button className="back" onClick={() => setView({ name: 'home' })}>
+            ← 回首页
+          </button>
+          <h1>⚙️ 设置</h1>
+        </header>
+
+        <section>
+          <h2 className="section-title">语音</h2>
+          <VoicePicker supported={speechSupported} />
+        </section>
       </div>
     )
   }
@@ -991,7 +978,6 @@ export default function App() {
     }
     return (
       <div className="app print-app">
-        <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
         <div className="print-toolbar no-print">
           <button className="back" onClick={() => setView({ name: 'home' })}>
             ← 回首页
@@ -1115,7 +1101,6 @@ export default function App() {
 
   return (
     <div className="app">
-      <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
       <header className="quiz-header">
         <button className="back" onClick={() => setView(isPracticeQuiz ? { name: 'practice' } : { name: 'home' })}>
           ← {isPracticeQuiz ? '练功房' : '岛屿地图'}

@@ -187,6 +187,12 @@ async function audioPaths(log) {
 
 async function gotoHome(page, base) {
   await page.goto(base, { waitUntil: 'domcontentloaded' })
+  // 声音选择器已搬到设置页：首页只等导航出现
+  await page.waitForSelector('[data-testid="topnav"]', { timeout: 5000 })
+}
+async function gotoSettings(page, base) {
+  await gotoHome(page, base)
+  await page.locator('[data-testid="nav-settings"]').click()
   await page.waitForSelector('[data-testid="voice-picker"]', { timeout: 5000 })
   await page.waitForSelector('[data-testid="cloud-voice-row"]', { timeout: 5000 })
 }
@@ -317,7 +323,7 @@ async function main() {
     const { ctx, page, routes, fetchLog } = await newPage()
     try {
       await check('① 默认选中晓晓，云试听命中缓存（不走系统语音）', async () => {
-        await gotoHome(page, base)
+        await gotoSettings(page, base)
         const rows = await page.$$eval('[data-testid="cloud-voice-row"]', (els) =>
           els.map((el) => ({
             id: el.getAttribute('data-cloud-voice'),
@@ -447,7 +453,7 @@ async function main() {
     const { ctx, page } = await newPage()
     try {
       await check('⑤ 切换声音后刷新仍选中（系统语音键不受影响）', async () => {
-        await gotoHome(page, base)
+        await gotoSettings(page, base)
         await page
           .locator('[data-testid="cloud-voice-row"][data-cloud-voice="marin"] [data-testid="cloud-voice-select"]')
           .click()
@@ -455,6 +461,8 @@ async function main() {
         let saved = await page.evaluate((k) => window.localStorage.getItem(k), CLOUD_VOICE_STORAGE_KEY)
         assert(saved === 'marin', `保存的云声音不符：${saved}`)
         await page.reload({ waitUntil: 'domcontentloaded' })
+        // 刷新后视图回到首页，需重新点导航进设置
+        await page.locator('[data-testid="nav-settings"]').click()
         await page.waitForSelector('[data-testid="cloud-voice-row"].selected', { timeout: 5000 })
         const sel = await page.$eval('[data-testid="cloud-voice-row"].selected', (el) =>
           el.getAttribute('data-cloud-voice'),
@@ -474,13 +482,16 @@ async function main() {
     const { ctx, page, fetchLog } = await newPage()
     try {
       await check('⑥ 跟随系统默认：不走云链、直接系统语音', async () => {
-        await gotoHome(page, base)
+        await gotoSettings(page, base)
         await page
           .locator('[data-testid="cloud-voice-row"][data-cloud-voice="system"] [data-testid="cloud-voice-select"]')
           .click()
         await sleep(100)
         const saved = await page.evaluate((k) => window.localStorage.getItem(k), CLOUD_VOICE_STORAGE_KEY)
         assert(saved === 'system', `保存的云声音不符：${saved}`)
+        // 做题在首页：先点导航回首页
+        await page.locator('[data-testid="nav-home"]').click()
+        await page.locator('button', { hasText: '开始探险' }).first().waitFor({ timeout: 5000 })
         await openFirstQuiz(page)
         const q = await quizQuestion(page)
         const before = await spokenCount(page)
@@ -601,7 +612,7 @@ async function main() {
     try {
       await check('⑩ 练功房回归（题目/答错/答对均走同一套朗读逻辑）', async () => {
         await gotoHome(page, base)
-        await page.locator('button', { hasText: '进练功房' }).first().click()
+        await page.locator('[data-testid="nav-practice"]').click()
         await page.waitForSelector('.module-grid', { timeout: 5000 })
         await page.locator('.module-card', { hasText: '补数对' }).first().click()
         await page.waitForSelector('.quiz-title', { timeout: 5000 })
