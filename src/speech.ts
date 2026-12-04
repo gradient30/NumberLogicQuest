@@ -114,8 +114,41 @@ export async function speakText(
   const token = ++currentToken
   const synth = window.speechSynthesis
   synth.cancel()
+  // 超时守卫（与空间版 speakSystemOnce 同口径）：15 秒内不起读
+  // （onstart/onend/onerror 全无回调，如 0 语音环境下队列 wedged）
+  // 就 cancel 并兜底回调 onDone，调用方不永久挂起、按钮不永久卡死；
+  // 起读后按文本长度放宽上限（0.6 秒/字，下限 30 秒），避免长段
+  // 系统语音被 15 秒一刀切截断。守卫只回调、不抛错；被 stopSpeaking
+  // 顶掉后（token 已变）不再回调。单条 utterance 流程本身不动。
+  let settled = false
+  let watchdog: ReturnType<typeof window.setTimeout> | null = null
+  const finish = () => {
+    if (settled) return
+    settled = true
+    if (watchdog !== null) window.clearTimeout(watchdog)
+    if (token === currentToken) onDone?.()
+  }
+  const armWatchdog = (ms: number) => {
+    if (watchdog !== null) window.clearTimeout(watchdog)
+    watchdog = window.setTimeout(() => {
+      // 队列 wedged：长时间无任何回调时兜底复位。
+      if (token === currentToken) {
+        try {
+          synth.cancel()
+        } catch {
+          // 已失效时静默。
+        }
+      }
+      finish()
+    }, ms)
+  }
+  armWatchdog(15000)
   await waitForVoices()
-  if (token !== currentToken) return
+  if (token !== currentToken) {
+    // 等语音期间被停掉：清守卫、不回调（新一轮接管）。
+    if (watchdog !== null) window.clearTimeout(watchdog)
+    return
+  }
   const utter = new SpeechSynthesisUtterance(text)
   utter.lang = 'zh-CN'
   utter.rate = 0.9
@@ -123,13 +156,21 @@ export async function speakText(
   // 指定语音只用于试听；不传则用 pickVoice（已选定的语音优先，否则默认）。
   const chosen = voice ?? pickVoice()
   if (chosen) utter.voice = chosen
+  utter.onstart = () => {
+    armWatchdog(Math.max(30000, Math.ceil(text.length * 600)))
+  }
   utter.onend = () => {
-    if (token === currentToken) onDone?.()
+    finish()
   }
   utter.onerror = () => {
-    if (token === currentToken) onDone?.()
+    finish()
   }
-  synth.speak(utter)
+  try {
+    synth.speak(utter)
+  } catch {
+    // speak 抛错时同样兜底回调，不让调用方挂起。
+    finish()
+  }
 }
 
 // 试听：用指定语音读固定示例句，不改保存的选择。

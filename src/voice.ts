@@ -192,7 +192,9 @@ const SEGMENT_TIMEOUT_MS = 15000
 
 // ---------- 单段云音频：fetch 校验 + Audio 播放 ----------
 // 取一段音频 blob：HTTP 200 且 Content-Type 以 audio/ 开头才算命中；
-// 网络错、解码错、超时（单段 15 秒）都按失败处理。
+// 网络错、超时（单段 15 秒）都按失败处理。解码错不一刀切：见 playBlob
+// 内与空间版 tryPlayUrls 对齐的假性解码错容忍（error 后等 1 秒再判定，
+// 实际在播就忽略、继续等 ended）。
 async function fetchAudioBlob(
   url: string,
   gen: number,
@@ -251,13 +253,23 @@ function playBlob(blob: Blob, gen: number): Promise<boolean> {
     const audio = new Audio()
     currentAudio = audio
     let done = false
+    // 假性解码错容忍（与空间版 tryPlayUrls 同口径）：headless Firefox 下
+    // 每段云音频都可能先触发一次 MEDIA_ERR_DECODE（code 3，currentTime
+    // 仍为 0），随后元素仍能正常播到 ended。error 不再一刀切判失败，
+    // 而是等 1 秒再判定：元素实际在播（收到 playing 或 currentTime
+    // 已推进）就忽略这次 error、继续等 ended；只有确实播不出才判失败。
+    let sawPlaying = false
+    let errorWatch: ReturnType<typeof window.setTimeout> | null = null
+    let errorRounds = 0
     const finish = (ok: boolean) => {
       if (done) return
       done = true
       window.clearTimeout(timer)
+      if (errorWatch !== null) window.clearTimeout(errorWatch)
       offGen()
       audio.removeEventListener('ended', onEnded)
       audio.removeEventListener('error', onError)
+      audio.removeEventListener('playing', onPlaying)
       try {
         audio.pause()
       } catch {
@@ -268,11 +280,41 @@ function playBlob(blob: Blob, gen: number): Promise<boolean> {
       resolve(ok && gen === generation)
     }
     const onEnded = () => finish(true)
-    const onError = () => finish(false)
+    const onPlaying = () => {
+      sawPlaying = true
+    }
+    const onError = () => {
+      if (done) return
+      if (errorWatch !== null) window.clearTimeout(errorWatch)
+      errorRounds = 0
+      const check = () => {
+        if (done) return
+        // 实际在播：忽略这次 error，继续等 ended（15 秒超时兜底仍在）。
+        let currentTime = 0
+        try {
+          currentTime = audio.currentTime
+        } catch {
+          currentTime = 0
+        }
+        if (sawPlaying || currentTime > 0) {
+          errorWatch = null
+          return
+        }
+        // 还在取流/等元数据：再给一次机会，避免慢网络下误判为播不出。
+        if (errorRounds < 1 && (audio.networkState === 1 || audio.networkState === 2)) {
+          errorRounds += 1
+          errorWatch = window.setTimeout(check, 1000)
+          return
+        }
+        finish(false)
+      }
+      errorWatch = window.setTimeout(check, 1000)
+    }
     const offGen = onGenerationChange(() => finish(false))
     const timer = window.setTimeout(() => finish(false), SEGMENT_TIMEOUT_MS)
     audio.addEventListener('ended', onEnded)
     audio.addEventListener('error', onError)
+    audio.addEventListener('playing', onPlaying)
     audio.src = url
     const p = audio.play()
     // play() 被拒（如自动播放策略）：按失败处理，交给下一环兜底，不静默。

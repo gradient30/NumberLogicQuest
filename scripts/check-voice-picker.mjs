@@ -25,6 +25,11 @@ const DEFAULT_VOICE = MOCK_VOICES[0].name // zh-CN 优先
 const TAIWAN_VOICE = MOCK_VOICES[2].name // zh-TW，用于“选后生效”
 const PREVIEW_SENTENCE = PREVIEW_TEXT
 
+// 练功房全 done 播种：⑥⑦⑧ 要进岛题（答对反馈三段），否则“开始探险”先进练功房，
+// PR 题答对反馈只有 2 段，脚本按岛题等 3 段会超时（测试脚本缺陷，非产品缺陷）。
+const PRACTICE_KEY = 'number-logic-quest-practice-v1'
+const PRACTICE_ALL_DONE = { answered: {}, groups: { 1: { done: true, correct: 12 }, 2: { done: true, correct: 12 }, 3: { done: true, correct: 12 }, 4: { done: true, correct: 12 }, 5: { done: true, correct: 12 } }, lastPlayedAt: null }
+
 // ---------- 题库解析（只读，用于取答案键；不改数据） ----------
 function loadQuestions() {
   const files = readdirSync(DATA_DIR).filter((f) => /^m\d+\.ts$/.test(f) || f === 'practiceRoom.ts')
@@ -193,9 +198,18 @@ async function main() {
   const browser = await firefox.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) })
   console.log(`Firefox: ${exe ?? '(playwright 默认)'}`)
 
-  async function newPage(presetVoice) {
+  async function newPage(presetVoice, presetPractice) {
+    if (presetVoice && typeof presetVoice === 'object') {
+      presetPractice = presetVoice.presetPractice
+      presetVoice = presetVoice.presetVoice
+    }
     const ctx = await browser.newContext()
     const page = await ctx.newPage()
+    if (presetPractice !== undefined) {
+      await page.addInitScript(
+        `window.localStorage.setItem(${JSON.stringify(PRACTICE_KEY)}, ${JSON.stringify(JSON.stringify(presetPractice))});`,
+      )
+    }
     if (presetVoice !== undefined) {
       await page.addInitScript(
         `window.localStorage.setItem(${JSON.stringify(VOICE_STORAGE_KEY)}, ${JSON.stringify(presetVoice)});`,
@@ -348,8 +362,9 @@ async function main() {
   }
 
   // ⑥⑦⑧ 岛内：答错分支无“太棒了”前缀、答对分支不变、下一题导航正常
+  // 播种练功房全 done：“开始探险”直进岛题（否则先进练功房做 PR 题，答对反馈只有 2 段）。
   {
-    const { ctx, page } = await newPage()
+    const { ctx, page } = await newPage(undefined, PRACTICE_ALL_DONE)
     try {
       await check('⑥ 答错分支显示与朗读均无“太棒了”前缀', async () => {
         await gotoHome(page, base)

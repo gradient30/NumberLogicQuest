@@ -16,7 +16,7 @@ import {
   reviewDue,
 } from './data/ladder'
 import type { LadderState } from './data/ladder'
-import { loadPracticeProgress, loadProgress, recordPracticeGroup, savePracticeProgress } from './api'
+import { getDeviceId, loadPracticeProgress, loadProgress, recordPracticeGroup, savePracticeProgress } from './api'
 import type { PracticeProgress, Progress } from './api'
 
 export const LADDER_KEY = 'number-logic-quest-ladder-v1'
@@ -30,6 +30,8 @@ export function loadLadderState(): LadderState {
     if (!s || typeof s !== 'object' || !s.trained || !s.quizzes || !s.medals || !s.reviews) {
       return emptyLadderState()
     }
+    // 兼容魔法关卡上线前存的状态：缺 magic 字段时补空对象，不清空已有进度
+    if (!s.magic || typeof s.magic !== 'object') s.magic = {}
     return s
   } catch {
     return emptyLadderState()
@@ -183,6 +185,16 @@ export function recordLadderReview(levelId: string, score: number): LadderState 
   return s
 }
 
+/** 记录一次魔法关卡通过：奖励收进宝盒（magic[id] = 获得时间）。
+ *  已收过的关卡不再重写时间（再玩一次不重复发奖）。调用方须保证非预览模式。 */
+export function recordMagic(magicId: string): LadderState {
+  const s = loadLadderState()
+  if (!s.magic) s.magic = {}
+  if (!s.magic[magicId]) s.magic[magicId] = new Date().toISOString()
+  saveLadderState(s)
+  return s
+}
+
 export function clearLocalLearningProgress(): void {
   try {
     localStorage.removeItem('number-logic-quest-progress-v1')
@@ -191,6 +203,18 @@ export function clearLocalLearningProgress(): void {
     setParentPreview(false)
   } catch {
     // 忽略
+  }
+  // 云端也清：只删本 device_id 的 D1 行（POST /api/progress/clear），否则下次
+  // 挂载 trySyncFromCloud 会把云端记录合并回来、本地清空被“复活”。
+  // best-effort：网络失败不阻塞本地清空、不报错打断用户。
+  try {
+    void fetch('/api/progress/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_id: getDeviceId() }),
+    }).catch(() => undefined)
+  } catch {
+    // fetch 本身抛错（如离线）也忽略
   }
 }
 

@@ -47,8 +47,19 @@ import {
   recordLadderQuiz,
   recordLadderReview,
   recordLadderTrained,
+  recordMagic,
   setParentPreview,
 } from './ladderApi'
+// 数字魔法关卡（3 个庆祝检查点，见 src/data/magic.ts）
+import {
+  MAGIC_COPY,
+  MAGIC_DRILL_LEVEL,
+  MAGIC_LEVELS,
+  MAGIC_MAP,
+  magicCount,
+  magicEarned,
+  magicUnlocked,
+} from './data/magic'
 import {
   isSpeechSupported,
   speakText,
@@ -77,6 +88,7 @@ type View =
   | { name: 'practice-quiz'; group: number }
   | { name: 'ladder-quiz'; level: string; mode: 'train' | 'quiz' | 'review' }
   | { name: 'wrong-review'; module: number }
+  | { name: 'magic'; magic: string }
   | { name: 'medals' }
   | { name: 'parent' }
   | { name: 'print' }
@@ -128,7 +140,9 @@ function fmtDate(iso: string): string {
 // ---------- 勋章图标：内联 SVG，不用图片资源（设计稿 §3.1） ----------
 // 加法线用星形（铜→银→金→宝石→皇冠，颜色升级），减法线用月亮/宝石，
 // 里程碑用奖牌/奖杯；未获得时灰色填充/描边，获得时彩色填充。
-function MedalIcon({ shape, color, earned, dimmed }: { shape: MedalShape; color: string; earned: boolean; dimmed?: boolean }) {
+// 魔法百数皇冠（R-MAGIC3）与 L10 皇冠勋章区分：magic=true 时在皇冠带中央
+// 加一颗白色小星星点缀（形状可重复、名目+颜色区分，见设计稿 §3.1）。
+function MedalIcon({ shape, color, earned, dimmed, magic }: { shape: MedalShape; color: string; earned: boolean; dimmed?: boolean; magic?: boolean }) {
   const fill = earned ? (dimmed ? '#ced4da' : color) : '#e9ecef'
   const stroke = earned ? (dimmed ? '#adb5bd' : color) : '#adb5bd'
   const inner = earned && !dimmed ? '#ffffff' : '#adb5bd'
@@ -154,6 +168,7 @@ function MedalIcon({ shape, color, earned, dimmed }: { shape: MedalShape; color:
           <circle cx="12" cy="32" r="6" />
           <circle cx="50" cy="14" r="6" />
           <circle cx="88" cy="32" r="6" />
+          {magic && <path d="M50 46 l3 7 7 3 -7 3 -3 7 -3 -7 -7 -3 7 -3 Z" fill={inner} stroke="none" />}
         </g>
       )}
       {shape === 'puzzle' && (
@@ -182,6 +197,35 @@ function MedalIcon({ shape, color, earned, dimmed }: { shape: MedalShape; color:
           <circle cx="50" cy="50" r="40" fill={fill} stroke={stroke} />
           <circle cx="50" cy="50" r="26" fill={inner} />
           <circle cx="50" cy="50" r="12" fill={fill} stroke={stroke} />
+        </g>
+      )}
+      {shape === 'rainbow-star' && (
+        <g>
+          <defs>
+            <linearGradient id="magic-rainbow-grad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#ff6b6b" />
+              <stop offset="25%" stopColor="#ffd43b" />
+              <stop offset="50%" stopColor="#69db7c" />
+              <stop offset="75%" stopColor="#4dabf7" />
+              <stop offset="100%" stopColor="#9775fa" />
+            </linearGradient>
+          </defs>
+          <polygon
+            points="50,6 62,38 96,38 68,59 79,94 50,72 21,94 32,59 4,38 38,38"
+            fill={earned && !dimmed ? 'url(#magic-rainbow-grad)' : fill}
+            stroke={stroke}
+            strokeWidth="3"
+            strokeLinejoin="round"
+          />
+        </g>
+      )}
+      {shape === 'crystal-ball' && (
+        <g>
+          <circle cx="50" cy="48" r="32" fill={fill} stroke={stroke} strokeWidth="3" />
+          <ellipse cx="38" cy="36" rx="10" ry="7" fill={inner} opacity="0.65" stroke="none" transform="rotate(-25 38 36)" />
+          <path d="M50 26 l3 7 7 3 -7 3 -3 7 -3 -7 -7 -3 7 -3 Z" fill={inner} stroke="none" />
+          <path d="M66 52 l2 5 5 2 -5 2 -2 5 -2 -5 -5 -2 5 -2 Z" fill={inner} stroke="none" />
+          <rect x="36" y="80" width="28" height="9" rx="4" fill={fill} stroke={stroke} strokeWidth="3" />
         </g>
       )}
     </svg>
@@ -687,6 +731,17 @@ export default function App() {
   const [wrongPos, setWrongPos] = useState(0)
   const [wrongRound, setWrongRound] = useState<Record<string, boolean>>({})
   const [wrongResult, setWrongResult] = useState<{ module: number; correct: number; total: number } | null>(null)
+  // 数字魔法关卡会话（只在内存里）：3 道复用原题，答错给提示重做不罚；
+  // 答题本身不写任何进度（不写岛屿/练功房/阶梯键、不加星星），
+  // 只在 3 道全对后发奖励进宝盒（recordMagic，非预览且未收过才写）。
+  const [magicStage, setMagicStage] = useState<'intro' | 'quiz' | 'done'>('intro')
+  const [magicPos, setMagicPos] = useState(0)
+  const [magicDone, setMagicDone] = useState<Record<string, boolean>>({})
+  const [magicWrong, setMagicWrong] = useState(false)
+  const [magicPicked, setMagicPicked] = useState<number | null>(null)
+  const [magicSolved, setMagicSolved] = useState(false)
+  const [magicOptionOrder, setMagicOptionOrder] = useState<number[]>([])
+  const [magicPraise, setMagicPraise] = useState(PRAISES[0])
   // 锁卡点按后的提示（原因 + 直达按钮，不报错）
   const [lockNotice, setLockNotice] = useState<{ text: string; actionLabel: string; action: () => void } | null>(null)
   // 打印练习状态
@@ -823,6 +878,94 @@ export default function App() {
     const first = questionById(ids[0])
     if (first) setOptionOrder(shuffle(first.options.map((_, i) => i)))
     setView({ name: 'wrong-review', module })
+  }
+
+  // ---------- 数字魔法关卡 ----------
+  function openMagic(magicId: string) {
+    const def = MAGIC_MAP[magicId]
+    if (!def) return
+    // 进魔法前停掉正在读的内容（如首页声音试听），与空间版 openMagic 的 stopSpeak 一致。
+    stopVoice()
+    setSpeaking(false)
+    setMagicStage('intro')
+    setMagicPos(0)
+    setMagicDone({})
+    setMagicWrong(false)
+    setMagicPicked(null)
+    setMagicSolved(false)
+    setMagicOptionOrder([])
+    setMagicPraise(PRAISES[0])
+    setView({ name: 'magic', magic: magicId })
+  }
+
+  function startMagicQuiz(magicId: string) {
+    const def = MAGIC_MAP[magicId]
+    if (!def) return
+    // 再玩一次 / 开始挑战：停掉正在读的庆祝语或任务语，否则旧音频漏进第一题。
+    stopVoice()
+    setSpeaking(false)
+    setMagicStage('quiz')
+    setMagicPos(0)
+    setMagicDone({})
+    setMagicWrong(false)
+    setMagicPicked(null)
+    setMagicSolved(false)
+    setMagicPraise(PRAISES[0])
+    const first = ladderQuestionById(def.questionIds[0])
+    if (first) setMagicOptionOrder(shuffle(first.options.map((_, i) => i)))
+  }
+
+  // 魔法答题：答对才前进；答错不罚，只显示提示（原题 hint）再选一次，
+  // 选项保持可点；全程不写任何进度（不调任何 record*）。
+  function magicPick(i: number) {
+    if (view.name !== 'magic' || magicStage !== 'quiz' || magicSolved) return
+    const def = MAGIC_MAP[view.magic]
+    const q = ladderQuestionById(def.questionIds[magicPos])
+    if (!q) return
+    setMagicPicked(i)
+    if (i === q.answer) {
+      const newPraise = PRAISES[Math.floor(Math.random() * PRAISES.length)]
+      setMagicSolved(true)
+      setMagicPraise(newPraise)
+      setMagicDone((prev) => ({ ...prev, [q.id]: true }))
+      if (speechSupported) {
+        setSpeaking(true)
+        void speakSegments([stripEmoji(newPraise), q.explain], {
+          onEnd: () => setSpeaking(false),
+        })
+      }
+    } else {
+      setMagicWrong(true)
+      if (speechSupported) {
+        setSpeaking(true)
+        void speakSegments([MAGIC_COPY['magic-wrong'], q.hint], {
+          onEnd: () => setSpeaking(false),
+        })
+      }
+    }
+  }
+
+  function goNextMagic() {
+    if (view.name !== 'magic') return
+    // P1 残留：答对反馈自动朗读中点“下一题”，须先停掉反馈再切题。
+    // 岛屿切题靠 [view.name, quizQ?.id] 的 effect 自动停，但魔法切题时两者都不变、
+    // effect 不触发，旧讲解会在下一题界面继续播、下一题“听一听”首点只停不停播。
+    stopVoice()
+    setSpeaking(false)
+    const def = MAGIC_MAP[view.magic]
+    if (magicPos + 1 < def.questionIds.length) {
+      const nextQ = ladderQuestionById(def.questionIds[magicPos + 1])
+      if (!nextQ) return
+      setMagicPos(magicPos + 1)
+      setMagicPicked(null)
+      setMagicSolved(false)
+      setMagicWrong(false)
+      setMagicOptionOrder(shuffle(nextQ.options.map((_, i) => i)))
+      return
+    }
+    // 3 道全对才到这里：庆祝页；非预览且未收过才把奖励写进宝盒
+    setMagicStage('done')
+    if (!preview && !magicEarned(ladder, def.id)) setLadder(recordMagic(def.id))
   }
 
   function openPracticeGroup(group: number) {
@@ -1023,12 +1166,34 @@ export default function App() {
     })
   }
 
+  // 魔法文案朗读：读传入的整句（任务语/题干），再点一次停止；走同一语音链。
+  function speakMagicText(text: string) {
+    if (!speechSupported) return
+    if (speaking) {
+      stopVoice()
+      setSpeaking(false)
+      return
+    }
+    setSpeaking(true)
+    void speakVoiceText(text, { onEnd: () => setSpeaking(false) })
+  }
+
   // 朗读自动停止：换题、离开做题页时都停；组件卸载时也停
   useEffect(() => {
     stopVoice()
     setSpeaking(false)
   }, [view.name, quizQ?.id])
   useEffect(() => () => stopVoice(), [])
+
+  // 魔法庆祝自动朗读：进入庆祝页时读庆祝语 + 奖励语（走现有语音链）；
+  // 预览下也读（朗读不写进度）。
+  useEffect(() => {
+    if (view.name !== 'magic' || magicStage !== 'done' || !speechSupported) return
+    const def = MAGIC_MAP[view.magic]
+    setSpeaking(true)
+    void speakSegments([def.celebrate, def.rewardText], { onEnd: () => setSpeaking(false) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.name, magicStage])
 
   // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题（仅岛内；练功房/阶梯/错题重练按队列顺序练，不跳题）
   useEffect(() => {
@@ -1197,14 +1362,69 @@ export default function App() {
         </div>
 
         <button className="card medal-strip" data-testid="medal-strip" onClick={() => setView({ name: 'medals' })}>
-          <span className="medal-strip-count">🏅 勋章 {earnedMedals}/17</span>
+          <span className="medal-strip-count">🏅 勋章 {earnedMedals}/16</span>
           <span className="medal-strip-next">
             {upcomingMedal
               ? `下一枚：${upcomingMedal.name}，通过 ${upcomingMedal.levelId ? LADDER_LEVEL_MAP[upcomingMedal.levelId].label + '测验' : '前置关卡测验'}获得`
-              : '17 枚勋章全部集齐啦！'}
+              : '16 枚勋章全部集齐啦！'}
           </span>
           <span className="medal-strip-go">勋章墙 →</span>
         </button>
+
+        {/* 数字魔法关卡 + 魔法宝盒（勋章墙附近；首页三段顺序不变：升级之路 → 勋章墙 → 探险地图）。
+            宝盒从一开始就可见（初始为空）；魔法关卡只在对应里程碑拿到后出现。 */}
+        <h2 className="section-title">✨ 数字魔法关卡</h2>
+        <div className="card magic-box-card" data-testid="magic-box">
+          <h2>✨ {MAGIC_COPY['magic-box-title']}</h2>
+          <p className="big-line">
+            魔法奖励 <b data-testid="magic-box-count">{magicCount(ladder)}</b>/3 枚
+          </p>
+          {magicCount(ladder) === 0 && <p className="muted">{MAGIC_COPY['magic-box-empty']}</p>}
+          {magicCount(ladder) === 3 && <p className="muted">{MAGIC_COPY['magic-box-complete']}</p>}
+          <div className="magic-slots">
+            {MAGIC_LEVELS.map((m) => {
+              const earned = magicEarned(ladder, m.id)
+              return (
+                <div
+                  key={m.id}
+                  className={'magic-slot' + (earned ? ' earned' : '')}
+                  data-testid="magic-slot"
+                  data-magic={m.id}
+                  data-state={earned ? 'earned' : 'locked'}
+                >
+                  <MedalIcon shape={m.reward.shape} color={m.reward.color} earned={earned} magic={m.reward.id === 'R-MAGIC3'} />
+                  <div className="magic-slot-name">{m.reward.emoji} {m.reward.name}</div>
+                  <div className="magic-slot-state">
+                    {earned
+                      ? `✅ 获得于 ${fmtDate(ladder.magic[m.id])}`
+                      : `🔒 通过${m.name}获得`}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+        {MAGIC_LEVELS.filter((m) => magicUnlocked(ladder, m.id, preview)).map((m) => {
+          const earned = magicEarned(ladder, m.id)
+          return (
+            <div
+              key={m.id}
+              className="card magic-entry"
+              data-testid="magic-entry"
+              data-magic={m.id}
+              data-state={earned ? 'done' : 'available'}
+            >
+              <div className="magic-entry-title">🪄 {m.name}</div>
+              <p className="muted">
+                拿到「{m.milestoneName}」后出现 · {m.reviewText} · 通过奖励：{m.reward.emoji} {m.reward.name}
+              </p>
+              {earned && <p className="muted">✅ 已完成 · {m.reward.name}已收进宝盒</p>}
+              <button className="primary" data-testid="magic-entry-go" data-magic={m.id} onClick={() => openMagic(m.id)}>
+                {earned ? '再玩一次 ▶' : '进入魔法关卡 ▶'}
+              </button>
+            </div>
+          )
+        })}
 
         <h2 className="section-title">🗺️ 探险地图 · 10 个岛屿</h2>
         {lockNotice && (
@@ -1406,7 +1626,7 @@ export default function App() {
             ← 回首页
           </button>
           <h1>🏅 勋章墙</h1>
-          <p className="muted">已获得 {medalCount(ladder)}/17 枚 · 加法星形、减法月亮/宝石形 · 七天小复查没过只变暗，不收回。</p>
+          <p className="muted">已获得 {medalCount(ladder)}/16 枚 · 加法星形、减法月亮/宝石形 · 七天小复查没过只变暗，不收回。</p>
         </header>
         <h2 className="section-title">➕ 加法路</h2>
         <div className="medal-grid">
@@ -1566,7 +1786,7 @@ export default function App() {
         <div className="card">
           <h2>🛤️ 升级之路</h2>
           <p className="big-line">
-            勋章 <b>{medalCount(ladder)}</b>/17 枚 · 通过测验 <b>{LADDER_LEVELS.filter((l) => !l.comingSoon && levelPassed(ladder, l.id)).length}</b>/13 关
+            勋章 <b>{medalCount(ladder)}</b>/16 枚 · 通过测验 <b>{LADDER_LEVELS.filter((l) => !l.comingSoon && levelPassed(ladder, l.id)).length}</b>/13 关
           </p>
           {LADDER_LEVELS.filter((l) => !l.comingSoon).map((l) => {
             const passed = levelPassed(ladder, l.id)
@@ -1586,6 +1806,32 @@ export default function App() {
           <button className="parent-link" onClick={() => setView({ name: 'medals' })}>
             🏅 看勋章墙 →
           </button>
+        </div>
+
+        <div className="card" data-testid="parent-magic-box">
+          <h2>✨ {MAGIC_COPY['magic-box-title']}</h2>
+          <p className="big-line">
+            魔法奖励 <b>{magicCount(ladder)}</b>/3 枚
+          </p>
+          {MAGIC_LEVELS.map((m) => {
+            const earned = magicEarned(ladder, m.id)
+            return (
+              <div key={m.id} className="rate-row">
+                <span className="parent-magic-icon">
+                  <MedalIcon shape={m.reward.shape} color={m.reward.color} earned={earned} magic={m.reward.id === 'R-MAGIC3'} />
+                </span>
+                <span className="rate-name">
+                  {m.reward.emoji} {m.reward.name}
+                </span>
+                <span className="rate-num" style={{ width: 'auto', flex: 1, textAlign: 'left' }}>
+                  {earned
+                    ? `✅ 获得于 ${fmtDate(ladder.magic[m.id])}`
+                    : `未获得（通过${m.name}获得，需先拿到「${m.milestoneName}」）`}
+                </span>
+              </div>
+            )
+          })}
+          <p className="muted">魔法关卡是庆祝检查点，复习已通过关卡的 3 道原题，不卡下一级阶梯；家长预览不发奖励。</p>
         </div>
 
         <div className="card">
@@ -1806,6 +2052,185 @@ export default function App() {
               ))}
             </div>
           ))}
+        </div>
+      </div>
+    )
+  }
+
+  // ---------- 数字魔法关卡（全屏魔法场景；复用原题一字不改，答错提示重做不罚） ----------
+  // 入口只在对应里程碑拿到后出现（首页）；预览下全部出现，只看不记分。
+  // 答题本身不写任何进度；3 道全对进庆祝页时，非预览且未收过才把奖励写进宝盒。
+  if (view.name === 'magic') {
+    const def = MAGIC_MAP[view.magic]
+    const mqs = def.questionIds
+      .map((id) => ladderQuestionById(id))
+      .filter((q): q is Question => q !== undefined)
+    const mq = mqs[Math.min(magicPos, mqs.length - 1)]
+    const morder =
+      magicOptionOrder.length === mq.options.length
+        ? magicOptionOrder
+        : mq.options.map((_, i) => i)
+    // 反馈分解图：与阶梯题同一推导（PR 题按组、LD 题按关卡；M09 题无图，不渲染）
+    const mBond = mq.id.startsWith('PR-')
+      ? deriveBondDiagram(mq, Math.ceil(Number(mq.id.slice(5)) / 12))
+      : mq.id.startsWith('LD') && MAGIC_DRILL_LEVEL[mq.id]
+        ? deriveDrillDiagram(mq, MAGIC_DRILL_LEVEL[mq.id])
+        : null
+    const isLastMagic = magicPos + 1 >= mqs.length
+    const sparkles = [
+      { left: '6%', top: '10%', delay: '0s', char: '✨' },
+      { left: '84%', top: '8%', delay: '0.4s', char: '⭐' },
+      { left: '12%', top: '46%', delay: '0.8s', char: '💫' },
+      { left: '80%', top: '52%', delay: '0.2s', char: '✨' },
+      { left: '70%', top: '26%', delay: '1s', char: '⭐' },
+      { left: '26%', top: '78%', delay: '0.6s', char: '✨' },
+      { left: '80%', top: '82%', delay: '1.2s', char: '💫' },
+      { left: '4%', top: '84%', delay: '0.3s', char: '⭐' },
+    ]
+    const confettiColors = ['#ffb020', '#ef5da8', '#2f9be8', '#5cb531', '#ff6b4a', '#9775fa']
+    return (
+      <div className="magic-overlay" data-testid="magic-scene" data-magic={def.id} data-stage={magicStage}>
+        {sparkles.map((s, i) => (
+          <span key={i} className="magic-sparkle" style={{ left: s.left, top: s.top, animationDelay: s.delay }}>
+            {s.char}
+          </span>
+        ))}
+        <div className="magic-card">
+          <PreviewBanner preview={preview} />
+          <button className="back" onClick={() => setView({ name: 'home' })}>
+            ← 回首页
+          </button>
+          {magicStage === 'intro' && (
+            <div data-testid="magic-intro">
+              <div className="magic-castle">🪄✨</div>
+              <h1 className="magic-title">{def.name}</h1>
+              <p className="magic-intro-text">{def.intro}</p>
+              <p className="magic-mission">{MAGIC_COPY['magic-task']}</p>
+              <div className="magic-reward-chip">🎁 通过奖励：{def.reward.emoji} {def.reward.name}</div>
+              {speechSupported && (
+                <button
+                  type="button"
+                  className={'speak-btn' + (speaking ? ' speaking' : '')}
+                  data-testid="magic-intro-speak"
+                  onClick={() => speakMagicText(def.intro)}
+                  aria-label={speaking ? '停止朗读' : '朗读任务语'}
+                  aria-pressed={speaking}
+                >
+                  {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+                </button>
+              )}
+              <button className="primary" data-testid="magic-start" onClick={() => startMagicQuiz(def.id)}>
+                开始挑战 ▶
+              </button>
+            </div>
+          )}
+          {magicStage === 'quiz' && (
+            <div data-testid="magic-quiz">
+              <p className="magic-progress">
+                🪄 {def.name} · 第 {magicPos + 1}/{mqs.length} 道
+              </p>
+              <div className="magic-dots" data-testid="magic-dots">
+                {mqs.map((item, i) => (
+                  <span
+                    key={item.id}
+                    className={'magic-dot' + (magicDone[item.id] ? ' on' : '') + (i === magicPos ? ' now' : '')}
+                  />
+                ))}
+              </div>
+              <div className="level-stars">
+                {'⭐'.repeat(mq.level)}
+                <span className="level-text">{mq.level === 1 ? '入门' : mq.level === 2 ? '进阶' : '挑战'}</span>
+              </div>
+              <h2 className="quiz-title">{mq.title}</h2>
+              {speechSupported && (
+                <button
+                  type="button"
+                  className={'speak-btn' + (speaking ? ' speaking' : '')}
+                  data-testid="magic-speak"
+                  onClick={() => speakMagicText(`${mq.story} ${mq.question}`)}
+                  aria-label={speaking ? '停止朗读' : '朗读题目'}
+                  aria-pressed={speaking}
+                >
+                  {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+                </button>
+              )}
+              <p className="quiz-story">{mq.story}</p>
+              <Visual q={mq} />
+              <p className="quiz-question">{mq.question}</p>
+              <div className="options">
+                {morder.map((optIdx) => {
+                  const isAnswer = optIdx === mq.answer
+                  const isPicked = magicPicked === optIdx
+                  let cls = 'option'
+                  if (magicSolved && isAnswer) cls += ' correct'
+                  else if (isPicked && !isAnswer) cls += ' wrong'
+                  return (
+                    <button
+                      key={optIdx}
+                      className={cls}
+                      disabled={magicSolved}
+                      onClick={() => magicPick(optIdx)}
+                    >
+                      {mq.options[optIdx]}
+                    </button>
+                  )
+                })}
+              </div>
+              {magicWrong && !magicSolved && (
+                <div className="feedback wrong-box" data-testid="magic-hint">
+                  <div>{MAGIC_COPY['magic-wrong']}</div>
+                  <div className="hint-line">💡 {mq.hint}</div>
+                </div>
+              )}
+              {magicSolved && magicPicked === mq.answer && (
+                <div className="feedback correct-box pop">
+                  <div className="praise">{magicPraise}</div>
+                  <div className="explain">{mq.explain}</div>
+                  {mBond && (
+                    <BondDiagram data={mBond} color={def.reward.color} label="分解图" />
+                  )}
+                </div>
+              )}
+              {magicSolved && (
+                <button className="primary" data-testid="magic-next" onClick={goNextMagic}>
+                  {isLastMagic ? '看庆祝 ▶' : '下一题 ▶'}
+                </button>
+              )}
+            </div>
+          )}
+          {magicStage === 'done' && (
+            <div className="magic-celebrate" data-testid="magic-celebrate">
+              <div className="magic-confetti">
+                {Array.from({ length: 26 }, (_, i) => (
+                  <i
+                    key={i}
+                    style={{
+                      left: `${(i * 37) % 100}%`,
+                      background: confettiColors[i % confettiColors.length],
+                      animationDelay: `${(i % 9) * 0.16}s`,
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="magic-castle">🎉</div>
+              <h2 className="magic-title">{def.celebrate}</h2>
+              <div className="magic-reward-big">
+                <MedalIcon shape={def.reward.shape} color={def.reward.color} earned={true} magic={def.reward.id === 'R-MAGIC3'} />
+                <div className="magic-reward-name">{def.reward.emoji} {def.reward.name}</div>
+              </div>
+              <p className="magic-intro-text">{def.rewardText}</p>
+              <p className="muted">
+                魔法宝盒：{magicCount(ladder)}/3 枚
+              </p>
+              {preview && <p className="muted">{MAGIC_COPY['magic-preview-note']}</p>}
+              <button className="primary" data-testid="magic-home" onClick={() => setView({ name: 'home' })}>
+                回首页看看宝盒 ▶
+              </button>
+              <button className="parent-link" onClick={() => startMagicQuiz(def.id)}>
+                再玩一次 →
+              </button>
+            </div>
+          )}
         </div>
       </div>
     )

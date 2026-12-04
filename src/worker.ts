@@ -1,6 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 // 数字探险岛 Worker：
 // 1. /api/progress：进度保存（POST）与读取（GET），存 D1 progress 表；
+//    POST /api/progress/clear：按 device_id 清空该设备的 D1 记录（只删该设备行）；
 // 2. GET /audio/<hash>.<ext>：从 R2 桶取预生成 TTS 音频（Edge-TTS MP3 / marin MP3
 //    预生成，另有 marin WAV 按需合成缓存）；
 // 3. POST /api/tts：仅 marin，按需调 OpenAI Realtime 合成（先查 R2 缓存，
@@ -274,6 +275,20 @@ export default {
               answeredAt: r.answeredAt,
             })),
           )
+        }
+
+        // POST /api/progress/clear：清空某设备在 D1 的全部答题记录（设备维度）。
+        // 只删该 device_id 的行，绝不删全表；供“清空学习进度”调用，否则本地清空后
+        // 下次挂载 trySyncFromCloud 会把云端记录合并回来。失败不阻塞本地清空（调用方 best-effort）。
+        if (url.pathname === '/api/progress/clear' && request.method === 'POST') {
+          const body = await readJson(request)
+          if (!body) return json({ error: 'invalid_json' }, 400)
+          const deviceId = String(body.device_id ?? '')
+          if (!deviceId || deviceId.length > 64) return json({ error: 'invalid_device' }, 400)
+          const res = await env.DB.prepare('DELETE FROM progress WHERE device_id = ?1')
+            .bind(deviceId)
+            .run()
+          return json({ ok: true, deleted: res.meta?.changes ?? null })
         }
 
         if (url.pathname === '/api/tts' && request.method === 'POST') {

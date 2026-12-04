@@ -119,7 +119,7 @@ export function poolQuestionsOfLevel(levelId: string): Question[] {
 }
 
 // ---------- 勋章（17 枚：关卡 14 + 里程碑 3；L11 勋章本次只展示） ----------
-export type MedalShape = 'star' | 'moon' | 'gem' | 'crown' | 'puzzle' | 'medal' | 'trophy' | 'target'
+export type MedalShape = 'star' | 'moon' | 'gem' | 'crown' | 'puzzle' | 'medal' | 'trophy' | 'target' | 'rainbow-star' | 'crystal-ball'
 
 export interface MedalDef {
   id: string
@@ -175,10 +175,11 @@ export interface LadderState {
   quizzes: Record<string, LadderQuizRecord>
   medals: Record<string, string> // 勋章 id -> 获得时间 ISO
   reviews: Record<string, LadderReviewRecord>
+  magic: Record<string, string> // 魔法奖励 id（'magic1'|'magic2'|'magic3'）-> 获得时间 ISO
 }
 
 export function emptyLadderState(): LadderState {
-  return { trained: {}, quizzes: {}, medals: {}, reviews: {} }
+  return { trained: {}, quizzes: {}, medals: {}, reviews: {}, magic: {} }
 }
 
 /** 关卡是否测验通过（= 勋章到手） */
@@ -239,7 +240,7 @@ export function milestoneEarned(state: LadderState, medal: MedalDef): boolean {
   return (medal.requires ?? []).every((p) => levelPassed(state, p))
 }
 
-/** 勋章墙计数：17 枚中已获得数（L11 不可获得） */
+/** 勋章墙计数：16 枚可获得中已获得数（L11 即将开放，不可获得） */
 export function medalCount(state: LadderState): number {
   return MEDALS.filter((m) => !m.comingSoon && state.medals[m.id]).length
 }

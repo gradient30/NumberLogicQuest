@@ -292,7 +292,7 @@ async function main() {
       const l11 = await page.locator('[data-testid="ladder-node"][data-level="L11"]').getAttribute('data-status')
       assert(l11 === 'locked', 'L11 应为 locked（即将开放）')
       const strip = await page.locator('[data-testid="medal-strip"]').innerText()
-      assert(strip.includes('勋章 0/17'), `勋章横条应为 0/17，实际：${strip}`)
+      assert(strip.includes('勋章 0/16'), `勋章横条应为 0/16，实际：${strip}`)
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
     } finally { await ctx.close() }
   })
@@ -323,7 +323,7 @@ async function main() {
       const l2a = await page.locator('[data-testid="ladder-node"][data-level="L2A"]').getAttribute('data-status')
       assert(l2a === 'current', `L1 通过后 L2加 应为 current，实际 ${l2a}`)
       const strip = await page.locator('[data-testid="medal-strip"]').innerText()
-      assert(strip.includes('勋章 1/17'), `勋章横条应为 1/17，实际：${strip}`)
+      assert(strip.includes('勋章 1/16'), `勋章横条应为 1/16，实际：${strip}`)
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
     } finally { await ctx.close() }
   })
