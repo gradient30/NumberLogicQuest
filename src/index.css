@@ -125,6 +125,19 @@ button:disabled { opacity: 0.55; cursor: default; }
   50% { transform: scale(1.05); box-shadow: 0 0 0 12px rgba(245, 159, 0, 0); }
 }
 
+/* ---- 朗读声音选择器：每行一个本机中文语音，选中行高亮 ---- */
+.voice-row { display: flex; gap: 10px; align-items: stretch; margin: 10px 0; }
+.voice-select {
+  flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  text-align: left; min-height: 64px; padding: 10px 14px;
+}
+.voice-row.selected .voice-select { border-color: var(--blue); background: #e7f5ff; }
+.voice-name { font-size: 19px; font-weight: 700; }
+.voice-lang { font-size: 15px; color: var(--muted); }
+.voice-selected-tag { font-size: 16px; font-weight: 800; color: var(--blue-dark); }
+.voice-preview { flex-shrink: 0; min-height: 64px; padding: 10px 18px; font-size: 18px; font-weight: 700; }
+.voice-reset { width: 100%; margin-top: 6px; font-size: 18px; font-weight: 700; min-height: 60px; }
+
 .visual-items {
   display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
   background: #f8fbff; border-radius: 22px; padding: 18px 12px; margin: 8px 0;

@@ -11,7 +11,16 @@ import {
   recordPracticeGroup,
 } from './api'
 import type { PracticeProgress } from './api'
-import { isSpeechSupported, speakText, stopSpeaking } from './speech'
+import {
+  isSpeechSupported,
+  speakText,
+  stopSpeaking,
+  listChineseVoices,
+  getSavedVoiceName,
+  saveVoiceName,
+  previewVoice,
+  stripWrongPrefix,
+} from './speech'
 
 type View =
   | { name: 'home' }
@@ -42,10 +51,6 @@ function stripEmoji(s: string): string {
     .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-}
-
-function stripDaduiPrefix(explain: string): string {
-  return explain.replace(/^答对[啦了]！/, '')
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -194,6 +199,105 @@ function ProgressRing({ done, total }: { done: number; total: number }) {
         </div>
         <div className="ring-label">已完成</div>
       </div>
+    </div>
+  )
+}
+
+// ---------- 朗读声音选择器（首页“先练方法”卡片下方） ----------
+// 只列浏览器本机提供的中文语音（免费系统语音，不接云端 TTS）；
+// 选后立即存本机 localStorage（number-logic-quest-voice-v1，只存 name 字符串，
+// 每台设备各存各的，不走 D1 同步），以后所有朗读都用该语音；
+// 未选定前默认行为不变；列表后台加载，不阻塞做题。
+function VoicePicker({ supported }: { supported: boolean }) {
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[] | null>(null)
+  const [saved, setSaved] = useState<string | null>(() => getSavedVoiceName())
+  const [previewing, setPreviewing] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!supported) return
+    let alive = true
+    const refresh = () => {
+      void listChineseVoices().then((vs) => {
+        if (alive) setVoices(vs)
+      })
+    }
+    refresh()
+    window.speechSynthesis.addEventListener('voiceschanged', refresh)
+    return () => {
+      alive = false
+      window.speechSynthesis.removeEventListener('voiceschanged', refresh)
+    }
+  }, [supported])
+
+  if (!supported) return null
+
+  function select(name: string) {
+    saveVoiceName(name)
+    setSaved(name)
+  }
+  function reset() {
+    saveVoiceName(null)
+    setSaved(null)
+  }
+  function preview(v: SpeechSynthesisVoice) {
+    setPreviewing(v.name)
+    previewVoice(v, () => setPreviewing((cur) => (cur === v.name ? null : cur)))
+  }
+
+  const savedMissing =
+    voices !== null && saved !== null && !voices.some((v) => v.name === saved)
+
+  return (
+    <div className="card" data-testid="voice-picker">
+      <h2>🔊 朗读声音</h2>
+      <p className="muted">
+        选一个本设备自带的中文声音，以后题目、答对、答错、练功房都用它来读。不选就用系统默认声音。
+      </p>
+      {voices === null ? (
+        <p className="muted">正在加载本设备语音…</p>
+      ) : voices.length === 0 ? (
+        <p className="muted">本设备没有中文语音，将使用系统默认朗读。</p>
+      ) : (
+        <>
+          {savedMissing && (
+            <p className="muted">之前选的声音在这台设备上找不到了，已自动用系统默认朗读。</p>
+          )}
+          {voices.map((v) => (
+            <div
+              key={v.name}
+              className={'voice-row' + (saved === v.name ? ' selected' : '')}
+              data-testid="voice-row"
+              data-voice-name={v.name}
+            >
+              <button
+                type="button"
+                className="voice-select"
+                data-testid="voice-select"
+                aria-pressed={saved === v.name}
+                onClick={() => select(v.name)}
+              >
+                <span className="voice-name">{v.name}</span>
+                <span className="voice-lang">{v.lang.replace('_', '-')}</span>
+                {saved === v.name && <span className="voice-selected-tag">✓ 已选</span>}
+              </button>
+              <button
+                type="button"
+                className="voice-preview"
+                data-testid="voice-preview"
+                disabled={previewing === v.name}
+                onClick={() => preview(v)}
+              >
+                {previewing === v.name ? '🔊 试听中…' : '试听'}
+              </button>
+            </div>
+          ))}
+          {saved !== null && (
+            <button type="button" className="voice-reset" data-testid="voice-reset" onClick={reset}>
+              恢复系统默认
+            </button>
+          )}
+        </>
+      )}
     </div>
   )
 }
@@ -347,11 +451,11 @@ export default function App() {
       // 读的就是屏幕反馈区文字：答错了 + 正确答案 + 去前缀后的讲解（显示与朗读同一份文本）。
       // 注意：这里不套 stripEmoji——正确答案本身可能是 emoji（如 ⭕），去掉它会把答案读空；
       // 讲解经核对不含 emoji（400 题 0 处），所以整句直接读。
-      // stripDaduiPrefix 是安全兜底：新版讲解不以“答对”开头，正常情况下不触发。
+      // stripWrongPrefix 是安全兜底：新版讲解不以“答对/太棒了”开头，正常情况下不触发。
       if (speechSupported) {
         setSpeaking(true)
         void speakText(
-          `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。${stripDaduiPrefix(quizQ.explain)}`,
+          `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。${stripWrongPrefix(quizQ.explain)}`,
           () => setSpeaking(false),
         )
       }
@@ -515,6 +619,8 @@ export default function App() {
             进练功房 ▶
           </button>
         </div>
+
+        <VoicePicker supported={speechSupported} />
 
         <h2 className="section-title">🗺️ 探险地图 · 10 个岛屿</h2>
         <div className="module-grid">
@@ -1006,7 +1112,7 @@ export default function App() {
             {solved && picked !== null && picked !== q.answer && (
               <div className="feedback wrong-box">
                 <div>❌ 答错了，正确答案是 {q.options[q.answer]}</div>
-                <div className="explain">{stripDaduiPrefix(q.explain)}</div>
+                <div className="explain">{stripWrongPrefix(q.explain)}</div>
               </div>
             )}
 
