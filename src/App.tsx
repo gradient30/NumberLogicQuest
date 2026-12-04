@@ -3,6 +3,8 @@ import { MODULES, moduleOf } from './data/types'
 import type { Question } from './data/types'
 import { QUESTIONS, questionsOfModule } from './data/questions'
 import { PRACTICE_ROOM } from './data/practiceRoom'
+import { BondDiagram } from './components/BondDiagram'
+import { deriveBondDiagram } from './components/bondDiagram'
 import { loadProgress, recordAnswer, trySyncFromCloud } from './api'
 import type { Progress } from './api'
 import {
@@ -784,6 +786,9 @@ export default function App() {
           {PRACTICE_GROUPS.map((g) => {
             const correct = practiceGroupCorrect(g.group)
             const done = practiceProgress.groups[g.group]?.done
+            // 示范分解图：该组第 1 题做标准例题；推导失败则不渲染、不报错。
+            const demoQ = practiceQuestionsOfGroup(g.group)[0]
+            const demoDiagram = deriveBondDiagram(demoQ, g.group)
             return (
               <button
                 key={g.group}
@@ -803,6 +808,11 @@ export default function App() {
                 <div className="mini-bar">
                   <div style={{ width: `${(correct / 12) * 100}%`, background: g.color }} />
                 </div>
+                {demoDiagram && (
+                  <div className="bond-demo">
+                    <BondDiagram data={demoDiagram} color={g.color} label={`示范：${demoQ.title}`} />
+                  </div>
+                )}
               </button>
             )
           })}
@@ -1097,6 +1107,11 @@ export default function App() {
   const practiceGroupMeta = isPracticeQuiz
     ? PRACTICE_GROUPS[(view.name === 'practice-quiz' ? view.group : 1) - 1]
     : null
+  // 练功房反馈分解图：仅 isPracticeQuiz；推导失败则不渲染、不报错、不画错图。
+  // 岛屿答题绝不加图。图示不另加语音（反馈朗读只读显式传入的字符串，不读 DOM）。
+  const bondDiagram = isPracticeQuiz
+    ? deriveBondDiagram(q, view.name === 'practice-quiz' ? view.group : 0)
+    : null
   const isLastPractice = isPracticeQuiz && practicePos + 1 >= practiceQueue.length
 
   return (
@@ -1209,6 +1224,9 @@ export default function App() {
               <div className="feedback wrong-box">
                 <div>❌ 答错了，正确答案是 {q.options[q.answer]}</div>
                 <div className="explain">{stripWrongPrefix(q.explain)}</div>
+                {bondDiagram && (
+                  <BondDiagram data={bondDiagram} color={practiceGroupMeta?.color ?? '#ff922b'} label="分解图" />
+                )}
               </div>
             )}
 
@@ -1216,6 +1234,9 @@ export default function App() {
               <div className="feedback correct-box pop">
                 <div className="praise">{praise}</div>
                 <div className="explain">{q.explain}</div>
+                {bondDiagram && (
+                  <BondDiagram data={bondDiagram} color={practiceGroupMeta?.color ?? '#ff922b'} label="分解图" />
+                )}
                 {!isPracticeQuiz && <div className="stars-earned">⭐ 加 1 颗星星</div>}
               </div>
             )}
