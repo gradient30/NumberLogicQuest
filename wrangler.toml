@@ -16,3 +16,9 @@ binding = "DB"
 database_name = "numberlogic-db"
 database_id = "264342cf-f682-4b02-9b08-7b24d5780229"
 migrations_dir = "migrations"
+
+# R2 bucket for pre-generated TTS audio (Edge-TTS Xiaoxiao/Yunyang MP3s
+# and OpenAI marin WAVs), served by GET /audio/<hash>.<ext> in src/worker.ts.
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "numberlogicquest-tts"

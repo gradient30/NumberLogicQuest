@@ -1,0 +1,698 @@
+// 无头自查：新语音模块 voice.ts + 选择器扩展 + 兜底链
+// 用法：先 npm run build，再 node scripts/check-voice-system.mjs
+// Playwright Firefox + mock speechSynthesis（不真发声，只记录 utterance）
+// + mock Audio（不真解码，只记录播放顺序）+ route 拦截 /audio/**（模拟缓存命中/缺失）。
+// 不碰 Worker、不碰题库。
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { firefox } from 'playwright-core'
+import { stripWrongPrefix, VOICE_STORAGE_KEY, PREVIEW_TEXT } from '../src/speech.ts'
+import {
+  CLOUD_VOICES,
+  CLOUD_VOICE_STORAGE_KEY,
+  cacheUrlFor,
+  cacheUrlsFor,
+  canonicalKeyText,
+  fallbackChain,
+  sha256Hex,
+} from '../src/voice.ts'
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const DIST = path.join(ROOT, 'dist')
+const DATA_DIR = path.join(ROOT, 'src', 'data')
+
+const MOCK_VOICES = [
+  { name: 'Microsoft Xiaoxiao Online (Natural) - Chinese (Simplified, PRC)', lang: 'zh-CN' },
+  { name: 'Google 普通话（中国大陆）', lang: 'zh_CN' },
+  { name: 'Microsoft Yunyang Online', lang: 'zh-TW' },
+  { name: 'Google US English', lang: 'en-US' },
+  { name: 'Microsoft Xiaoxiao Online (Natural) - Chinese (Simplified, PRC)', lang: 'zh-CN' },
+]
+const DEFAULT_VOICE = MOCK_VOICES[0].name // zh-CN 优先
+const PREVIEW_SENTENCE = PREVIEW_TEXT
+const PRAISES = ['答对了。', '正确。', '算对了。', '对了。']
+
+// ---------- 题库解析（只读，用于取答案键；不改数据） ----------
+function loadQuestionsFull() {
+  const files = readdirSync(DATA_DIR).filter((f) => /^m\d+\.ts$/.test(f) || f === 'practiceRoom.ts')
+  const qs = []
+  const re =
+    /\bid: '(M\d+-Q\d+|PR-Q\d+)',[\s\S]*?story: '([^']*)',[\s\S]*?question: '([^']*)',[\s\S]*?options: \[([^\]]*)\],\s*answer: (\d+),[\s\S]*?explain: '([^']*)',/g
+  for (const f of files) {
+    const src = readFileSync(path.join(DATA_DIR, f), 'utf8')
+    for (const m of src.matchAll(re)) {
+      const options = [...m[4].matchAll(/'([^']*)'/g)].map((x) => x[1])
+      qs.push({ id: m[1], story: m[2], question: m[3], options, answer: Number(m[5]), explain: m[6] })
+    }
+  }
+  return qs
+}
+const QUESTIONS_FULL = loadQuestionsFull()
+
+// ---------- 静态服务器（只 serving dist/；/audio/** 由 page.route 拦截，不走这里） ----------
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json' }
+function serve() {
+  return new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      const urlPath = decodeURIComponent(req.url.split('?')[0]).replace(/^\/NumberLogicQuest\//, '/').replace(/^\/+/, '')
+      const p = path.join(DIST, urlPath || 'index.html')
+      if (!p.startsWith(DIST) || !existsSync(p) || !statSync(p).isFile()) {
+        res.writeHead(404).end('not found')
+        return
+      }
+      res.writeHead(200, { 'content-type': MIME[path.extname(p)] ?? 'application/octet-stream' })
+      res.end(readFileSync(p))
+    })
+    server.listen(0, '127.0.0.1', () => resolve(server))
+  })
+}
+
+// ---------- mock speechSynthesis + mock Audio（页面脚本运行前注入） ----------
+function mockInitScript() {
+  return `(() => {
+    const voices = ${JSON.stringify(MOCK_VOICES)};
+    window.__spoken = [];
+    window.__audioPlayed = [];
+    window.__audioInstances = [];
+    window.__pageErrors = [];
+    window.addEventListener('error', (e) => window.__pageErrors.push(String(e.message)));
+    class MockUtterance {
+      constructor(text) { this.text = text; this.lang = ''; this.rate = 1; this.pitch = 1; this.voice = null; this.onend = null; this.onerror = null; }
+    }
+    const listeners = new Set();
+    const mock = {
+      getVoices() { return voices.map((v) => ({ ...v })); },
+      speak(u) {
+        window.__spoken.push({ text: u.text, voice: u.voice ? u.voice.name : null, lang: u.lang, rate: u.rate, pitch: u.pitch });
+        setTimeout(() => { try { u.onend && u.onend(); } catch (e) {} }, 10);
+      },
+      cancel() {},
+      pause() {},
+      resume() {},
+      addEventListener(t, fn) { if (t === 'voiceschanged') listeners.add(fn); },
+      removeEventListener(t, fn) { listeners.delete(fn); },
+      dispatchEvent() { return true; },
+    };
+    Object.defineProperty(window, 'speechSynthesis', { value: mock, configurable: true });
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: MockUtterance, configurable: true });
+    // Mock Audio：不真解码，只记录 src 与播放顺序；play 后 20ms 触发 ended。
+    class MockAudio {
+      constructor() {
+        this._src = '';
+        this._listeners = {};
+        this.onended = null;
+        this.onerror = null;
+        this.paused = true;
+        window.__audioInstances.push(this);
+      }
+      set src(v) { this._src = v; }
+      get src() { return this._src; }
+      addEventListener(t, fn) { (this._listeners[t] = this._listeners[t] || []).push(fn); }
+      removeEventListener(t, fn) { this._listeners[t] = (this._listeners[t] || []).filter((f) => f !== fn); }
+      _fire(t) {
+        (this._listeners[t] || []).slice().forEach((f) => { try { f(); } catch (e) {} });
+        if (t === 'ended' && typeof this.onended === 'function') { try { this.onended(); } catch (e) {} }
+        if (t === 'error' && typeof this.onerror === 'function') { try { this.onerror(); } catch (e) {} }
+      }
+      play() {
+        this.paused = false;
+        window.__audioPlayed.push({ src: this._src });
+        const self = this;
+        setTimeout(() => { if (!self.paused) self._fire('ended'); }, 20);
+        return Promise.resolve();
+      }
+      pause() { this.paused = true; }
+      removeAttribute() { this._src = ''; }
+      load() {}
+    }
+    Object.defineProperty(window, 'Audio', { value: MockAudio, configurable: true });
+  })();`
+}
+
+function findFirefox() {
+  const base = path.join(process.env.HOME ?? '', '.cache', 'ms-playwright')
+  if (!existsSync(base)) return undefined
+  const cands = readdirSync(base)
+    .filter((d) => d.startsWith('firefox-'))
+    .map((d) => path.join(base, d, 'firefox', 'firefox'))
+    .filter((p) => existsSync(p))
+  if (cands.length === 0) return undefined
+  cands.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
+  return cands[0]
+}
+
+// ---------- 测试小工具 ----------
+const results = []
+async function check(name, fn) {
+  try {
+    const detail = await fn()
+    results.push({ name, ok: true, detail })
+    console.log(`PASS  ${name}${detail ? ' — ' + detail : ''}`)
+  } catch (e) {
+    results.push({ name, ok: false, detail: e.message })
+    console.log(`FAIL  ${name} — ${e.message}`)
+  }
+}
+function skip(name, reason) {
+  results.push({ name, ok: true, skipped: true, detail: reason })
+  console.log(`SKIP  ${name} — ${reason}`)
+}
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg)
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function lastSpoken(page, prevCount) {
+  await page.waitForFunction((n) => window.__spoken.length > n, prevCount, { timeout: 5000 })
+  return page.evaluate(() => window.__spoken[window.__spoken.length - 1])
+}
+async function spokenCount(page) {
+  return page.evaluate(() => window.__spoken.length)
+}
+async function audioPlayedCount(page) {
+  return page.evaluate(() => window.__audioPlayed.length)
+}
+async function waitAudioPlayed(page, n, timeout = 5000) {
+  await page.waitForFunction((n) => window.__audioPlayed.length >= n, n, { timeout })
+}
+async function pageErrors(page) {
+  return page.evaluate(() => window.__pageErrors)
+}
+async function audioPaths(log) {
+  return log.filter((u) => u.includes('/audio/')).map((u) => new URL(u).pathname)
+}
+
+async function gotoHome(page, base) {
+  await page.goto(base, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-testid="voice-picker"]', { timeout: 5000 })
+  await page.waitForSelector('[data-testid="cloud-voice-row"]', { timeout: 5000 })
+}
+async function openFirstQuiz(page) {
+  await page.locator('button', { hasText: '开始探险' }).first().click()
+  await page.waitForSelector('.quiz-title', { timeout: 5000 })
+  await sleep(100)
+}
+async function quizQuestion(page) {
+  const question = (await page.locator('.quiz-question').innerText()).trim()
+  const story = (await page.locator('.quiz-story').innerText()).trim()
+  const matches = QUESTIONS_FULL.filter((q) => q.story === story && q.question === question)
+  assert(matches.length === 1, `题干定位到 ${matches.length} 道题`)
+  return matches[0]
+}
+async function clickOption(page, text) {
+  await page.locator('.option', { hasText: text }).first().click()
+  await sleep(150)
+}
+const audioBody = (type) => ({ status: 200, contentType: type, body: 'fake-audio-bytes' })
+
+// ---------- 主流程 ----------
+async function main() {
+  if (!existsSync(path.join(DIST, 'index.html'))) {
+    console.error('dist/index.html 不存在：请先 npm run build')
+    process.exit(2)
+  }
+  assert(QUESTIONS_FULL.length === 460, `题库解析出 ${QUESTIONS_FULL.length} 道，期望 460`)
+
+  // ⓪a 缓存 key：规范文本（固定键顺序）+ sha256，与预生成线逐字对账
+  await check('⓪a 缓存 key 与预生成规范一致（Edge/mp3、marin/mp3）', async () => {
+    const [x, y, m] = CLOUD_VOICES
+    assert(x.id === 'xiaoxiao' && y.id === 'yunyang' && m.id === 'marin', '注册表顺序不符')
+    const xKey = canonicalKeyText(x, PREVIEW_SENTENCE)
+    assert(
+      xKey ===
+        '{"provider":"edge-tts","voice":"zh-CN-XiaoxiaoNeural","rate":"-10%","schema":"v1","text":"阿宝在宝石洞清点宝石，红箱有 43 颗。"}',
+      `晓晓规范文本不符：${xKey}`,
+    )
+    const mKey = canonicalKeyText(m, PREVIEW_SENTENCE)
+    assert(
+      mKey ===
+        '{"provider":"openai-realtime","voice":"marin","model":"gpt-realtime-2.1-mini","schema":"v1","text":"阿宝在宝石洞清点宝石，红箱有 43 颗。"}',
+      `marin 规范文本不符：${mKey}`,
+    )
+    for (const [def, wantExt] of [[x, 'mp3'], [y, 'mp3'], [m, 'mp3']]) {
+      const key = canonicalKeyText(def, PREVIEW_SENTENCE)
+      const wantHash = createHash('sha256').update(key, 'utf8').digest('hex')
+      const url = await cacheUrlFor(def, PREVIEW_SENTENCE)
+      assert(url === `/audio/${wantHash}.${wantExt}`, `${def.id} 缓存地址不符：${url}`)
+    }
+    return '3 个声音的规范文本与 sha256 均与 node:crypto 对账一致'
+  })
+
+  // ⓪b 兜底链顺序
+  await check('⓪b 兜底链顺序（首选在前、其余按注册表、最后系统）', async () => {
+    const cases = [
+      ['xiaoxiao', ['xiaoxiao', 'yunyang', 'marin', 'system']],
+      ['yunyang', ['yunyang', 'xiaoxiao', 'marin', 'system']],
+      ['marin', ['marin', 'xiaoxiao', 'yunyang', 'system']],
+      ['system', ['system']],
+    ]
+    for (const [pref, want] of cases) {
+      const got = fallbackChain(pref)
+      assert(JSON.stringify(got) === JSON.stringify(want), `fallbackChain(${pref}) = ${JSON.stringify(got)}，期望 ${JSON.stringify(want)}`)
+    }
+    return '4 种首选的链顺序均正确'
+  })
+
+  // ⓪c crypto.subtle 不可用时 sha256Hex 返回 null（不自己写 hash）
+  await check('⓪c crypto.subtle 不可用时 sha256Hex 返回 null', async () => {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+    let stubbed = false
+    try {
+      Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true })
+      stubbed = globalThis.crypto === undefined
+    } catch {
+      stubbed = false
+    }
+    if (!stubbed) {
+      if (desc) Object.defineProperty(globalThis, 'crypto', desc)
+      skip('⓪c crypto.subtle 不可用时 sha256Hex 返回 null', 'Node 侧无法覆盖 globalThis.crypto，见浏览器侧 ⑪')
+      return
+    }
+    try {
+      const got = await sha256Hex('test')
+      assert(got === null, `sha256Hex 应返回 null，实际 ${got}`)
+    } finally {
+      if (desc) Object.defineProperty(globalThis, 'crypto', desc)
+    }
+    const ok = await sha256Hex('test')
+    assert(ok !== null && /^[0-9a-f]{64}$/.test(ok), '恢复 crypto 后 sha256Hex 应正常返回')
+    return 'subtle 缺失时返回 null，恢复后正常'
+  })
+
+  const server = await serve()
+  const port = server.address().port
+  const base = `http://127.0.0.1:${port}/`
+  const exe = findFirefox()
+  const browser = await firefox.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) })
+  console.log(`Firefox: ${exe ?? '(playwright 默认)'}`)
+
+  async function newPage({ presetCloud, extraInit } = {}) {
+    const ctx = await browser.newContext()
+    const page = await ctx.newPage()
+    const routes = new Map()
+    const fetchLog = []
+    if (presetCloud !== undefined) {
+      await page.addInitScript(
+        `window.localStorage.setItem(${JSON.stringify(CLOUD_VOICE_STORAGE_KEY)}, ${JSON.stringify(presetCloud)});`,
+      )
+    }
+    if (extraInit) await page.addInitScript(extraInit)
+    await page.addInitScript(mockInitScript())
+    await page.route('**/audio/*', async (route) => {
+      const u = route.request().url()
+      fetchLog.push(u)
+      const hit = routes.get(new URL(u).pathname)
+      if (!hit) return route.fulfill({ status: 404, body: 'not found' })
+      return route.fulfill({ status: hit.status, contentType: hit.contentType, body: hit.body })
+    })
+    page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
+    return { ctx, page, routes, fetchLog }
+  }
+
+  // ① 默认选中晓晓 + 云试听命中缓存
+  {
+    const { ctx, page, routes, fetchLog } = await newPage()
+    try {
+      await check('① 默认选中晓晓，云试听命中缓存（不走系统语音）', async () => {
+        await gotoHome(page, base)
+        const rows = await page.$$eval('[data-testid="cloud-voice-row"]', (els) =>
+          els.map((el) => ({
+            id: el.getAttribute('data-cloud-voice'),
+            selected: el.classList.contains('selected'),
+            tag: el.textContent?.includes('✓ 已选'),
+          })),
+        )
+        assert(rows.length === 4, `云声音行 ${rows.length} 行，期望 4 行：${JSON.stringify(rows)}`)
+        assert(rows[0].id === 'xiaoxiao' && rows[0].selected && rows[0].tag, '默认应选中晓晓')
+        assert(rows.slice(1).every((r) => !r.selected), '默认只应选中晓晓')
+        const saved = await page.evaluate((k) => window.localStorage.getItem(k), CLOUD_VOICE_STORAGE_KEY)
+        assert(saved === null, `默认选择不应提前写 localStorage，实际 ${saved}`)
+        const previewUrl = await cacheUrlFor(CLOUD_VOICES[0], PREVIEW_SENTENCE)
+        routes.set(previewUrl, audioBody('audio/mpeg'))
+        const before = await audioPlayedCount(page)
+        await page
+          .locator('[data-testid="cloud-voice-row"][data-cloud-voice="xiaoxiao"] [data-testid="cloud-voice-preview"]')
+          .click()
+        await waitAudioPlayed(page, before + 1)
+        await sleep(150)
+        assert((await audioPaths(fetchLog)).includes(previewUrl), `试听未请求预期缓存地址：${JSON.stringify(await audioPaths(fetchLog))}`)
+        const played = await page.evaluate(() => window.__audioPlayed)
+        assert(played.length === before + 1 && played[played.length - 1].src.startsWith('blob:'), '试听应播 blob 音频')
+        assert((await spokenCount(page)) === 0, '缓存命中时不应回落系统语音')
+        const btnText = await page
+          .locator('[data-testid="cloud-voice-row"][data-cloud-voice="xiaoxiao"] [data-testid="cloud-voice-preview"]')
+          .innerText()
+        assert(btnText.trim() === '试听', `试听结束后按钮应恢复“试听”，实际 ${btnText}`)
+        return `试听命中 ${previewUrl}`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ② 缓存缺失逐级兜底：marin → 晓晓 → 云扬（题目朗读）
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'marin' })
+    try {
+      await check('② 缓存缺失逐级兜底（marin→晓晓→云扬，题目朗读）', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const text = `${q.story} ${q.question}`
+        const [xUrl, yUrl, mUrls] = await Promise.all([
+          cacheUrlFor(CLOUD_VOICES[0], text),
+          cacheUrlFor(CLOUD_VOICES[1], text),
+          cacheUrlsFor(CLOUD_VOICES[2], text),
+        ])
+        routes.set(yUrl, audioBody('audio/mpeg'))
+        const before = await audioPlayedCount(page)
+        await page.locator('.speak-btn').click()
+        await waitAudioPlayed(page, before + 1)
+        assert(
+          JSON.stringify(await audioPaths(fetchLog)) ===
+            JSON.stringify([mUrls[0], mUrls[1], xUrl, yUrl]),
+          `兜底请求顺序不符：${JSON.stringify(await audioPaths(fetchLog))}，期望 [${mUrls[0]}, ${mUrls[1]}, ${xUrl}, ${yUrl}]`,
+        )
+        assert((await spokenCount(page)) === 0, '云扬命中后不应再回落系统语音')
+        return `${q.id} 题目朗读：marin mp3 404 → marin wav 404 → 晓晓 404 → 云扬命中`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ③ Content-Type 非音频按缺失处理
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('③ Content-Type 非音频按缺失处理（继续兜底）', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const text = `${q.story} ${q.question}`
+        const xUrl = await cacheUrlFor(CLOUD_VOICES[0], text)
+        const yUrl = await cacheUrlFor(CLOUD_VOICES[1], text)
+        routes.set(xUrl, { status: 200, contentType: 'text/html', body: '<html>假音频</html>' })
+        routes.set(yUrl, audioBody('audio/mpeg'))
+        const before = await audioPlayedCount(page)
+        await page.locator('.speak-btn').click()
+        await waitAudioPlayed(page, before + 1)
+        assert(
+          JSON.stringify(await audioPaths(fetchLog)) === JSON.stringify([xUrl, yUrl]),
+          `请求顺序不符：${JSON.stringify(await audioPaths(fetchLog))}`,
+        )
+        assert((await spokenCount(page)) === 0, '云扬命中后不应回落系统语音')
+        return `${q.id} 晓晓 200 text/html 被判缺失 → 云扬命中`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ④ 全部缺失 → 系统语音读原题
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('④ 全部缺失 → 系统语音读原题（不静默）', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const text = `${q.story} ${q.question}`
+        const urls = await Promise.all(CLOUD_VOICES.map((v) => cacheUrlFor(v, text)))
+        // marin 一个声音试两个后缀（预生成 mp3 → 按需 wav 缓存），故链上共 4 次请求。
+        const mWavUrls = await cacheUrlsFor(CLOUD_VOICES[2], text)
+        const want = [...urls.slice(0, 2), mWavUrls[0], mWavUrls[1]]
+        const before = await spokenCount(page)
+        await page.locator('.speak-btn').click()
+        const u = await lastSpoken(page, before)
+        assert(u.text === text, `系统语音文本不符：${JSON.stringify(u.text)}`)
+        assert(u.voice === DEFAULT_VOICE, `系统语音不符：${u.voice}`)
+        assert(
+          JSON.stringify(await audioPaths(fetchLog)) === JSON.stringify(want),
+          `应按链试遍三个云声音：${JSON.stringify(await audioPaths(fetchLog))}`,
+        )
+        assert((await audioPlayedCount(page)) === 0, '无缓存时不应播音频')
+        return `${q.id} 三云全 404 → 系统语音读出`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑤ 切换声音后刷新仍选中
+  {
+    const { ctx, page } = await newPage()
+    try {
+      await check('⑤ 切换声音后刷新仍选中（系统语音键不受影响）', async () => {
+        await gotoHome(page, base)
+        await page
+          .locator('[data-testid="cloud-voice-row"][data-cloud-voice="marin"] [data-testid="cloud-voice-select"]')
+          .click()
+        await sleep(100)
+        let saved = await page.evaluate((k) => window.localStorage.getItem(k), CLOUD_VOICE_STORAGE_KEY)
+        assert(saved === 'marin', `保存的云声音不符：${saved}`)
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await page.waitForSelector('[data-testid="cloud-voice-row"].selected', { timeout: 5000 })
+        const sel = await page.$eval('[data-testid="cloud-voice-row"].selected', (el) =>
+          el.getAttribute('data-cloud-voice'),
+        )
+        assert(sel === 'marin', `刷新后选中项不符：${sel}`)
+        const sysSaved = await page.evaluate((k) => window.localStorage.getItem(k), VOICE_STORAGE_KEY)
+        assert(sysSaved === null, `云选择不应动系统语音键，实际 ${sysSaved}`)
+        return '刷新后仍选 marin，系统语音键未动'
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑥ 跟随系统默认：不走云链
+  {
+    const { ctx, page, fetchLog } = await newPage()
+    try {
+      await check('⑥ 跟随系统默认：不走云链、直接系统语音', async () => {
+        await gotoHome(page, base)
+        await page
+          .locator('[data-testid="cloud-voice-row"][data-cloud-voice="system"] [data-testid="cloud-voice-select"]')
+          .click()
+        await sleep(100)
+        const saved = await page.evaluate((k) => window.localStorage.getItem(k), CLOUD_VOICE_STORAGE_KEY)
+        assert(saved === 'system', `保存的云声音不符：${saved}`)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const before = await spokenCount(page)
+        await page.locator('.speak-btn').click()
+        const u = await lastSpoken(page, before)
+        assert(u.text === `${q.story} ${q.question}`, '系统语音文本不符')
+        assert((await audioPaths(fetchLog)).length === 0, `跟随系统默认时不应请求 /audio/：${JSON.stringify(await audioPaths(fetchLog))}`)
+        return `${q.id} 选 system 后题目直读系统语音，零 /audio/ 请求`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑦⑧ 答对反馈三段顺序播 + 中间段缺失跳过继续
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('⑦ 答对反馈三段顺序播（表扬→讲解→加 1 颗星星）', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const praiseUrls = await Promise.all(PRAISES.map((p) => cacheUrlFor(CLOUD_VOICES[0], p)))
+        const explainUrl = await cacheUrlFor(CLOUD_VOICES[0], q.explain)
+        const starUrl = await cacheUrlFor(CLOUD_VOICES[0], '加 1 颗星星')
+        for (const u of [...praiseUrls, explainUrl, starUrl]) routes.set(u, audioBody('audio/mpeg'))
+        const beforeAudio = await audioPlayedCount(page)
+        await clickOption(page, q.options[q.answer])
+        await page.waitForSelector('.correct-box', { timeout: 5000 })
+        await waitAudioPlayed(page, beforeAudio + 3)
+        const paths = await audioPaths(fetchLog)
+        assert(paths.length === 3, `应请求 3 段音频，实际 ${paths.length}：${JSON.stringify(paths)}`)
+        assert(praiseUrls.includes(paths[0]), `第 1 段应为表扬语，实际 ${paths[0]}`)
+        assert(paths[1] === explainUrl, `第 2 段应为讲解，实际 ${paths[1]}`)
+        assert(paths[2] === starUrl, `第 3 段应为星星后缀，实际 ${paths[2]}`)
+        assert((await spokenCount(page)) === 0, '三段命中时不应回落系统语音')
+        assert(await page.locator('.stars-earned').isVisible(), '答对反馈应显示加星星')
+        return `${q.id} 三段按序播完`
+      })
+      await check('⑧ 中间段云音频缺失 → 该段走系统语音读出、继续下一段（不整段静默）', async () => {
+        routes.clear()
+        fetchLog.length = 0
+        await page.locator('button.primary', { hasText: '下一题' }).click()
+        await page.waitForSelector('.quiz-title', { timeout: 5000 })
+        await sleep(100)
+        const q = await quizQuestion(page)
+        const praiseUrls = await Promise.all(PRAISES.map((p) => cacheUrlFor(CLOUD_VOICES[0], p)))
+        // 讲解段：marin 一个声音试两个后缀（mp3 → wav），故三云共 4 次请求。
+        const explainUrlLists = await Promise.all(CLOUD_VOICES.map((v) => cacheUrlsFor(v, q.explain)))
+        const explainUrls = explainUrlLists.flat()
+        const starUrl = await cacheUrlFor(CLOUD_VOICES[0], '加 1 颗星星')
+        for (const u of [...praiseUrls, starUrl]) routes.set(u, audioBody('audio/mpeg'))
+        const beforeAudio = await audioPlayedCount(page)
+        const beforeSpoken = await spokenCount(page)
+        await clickOption(page, q.options[q.answer])
+        await page.waitForSelector('.correct-box', { timeout: 5000 })
+        await waitAudioPlayed(page, beforeAudio + 2)
+        // 讲解段：三云全 404 后按链走系统语音读出，再播星星段。
+        const paths = await audioPaths(fetchLog)
+        assert(paths.length === 6, `应请求 6 次（表扬 + 讲解×4 候选 + 星星），实际 ${paths.length}：${JSON.stringify(paths)}`)
+        assert(praiseUrls.includes(paths[0]), `第 1 次应为表扬语，实际 ${paths[0]}`)
+        assert(
+          JSON.stringify(paths.slice(1, 5)) === JSON.stringify(explainUrls),
+          `讲解段应按链试遍三云：${JSON.stringify(paths.slice(1, 5))}，期望 ${JSON.stringify(explainUrls)}`,
+        )
+        assert(paths[5] === starUrl, `最后应为星星后缀，实际 ${paths[5]}`)
+        const u = await lastSpoken(page, beforeSpoken)
+        assert(u.text === q.explain, `讲解段应由系统语音读出，实际 ${JSON.stringify(u.text)}`)
+        return `${q.id} 讲解三云缺失 → 系统语音读出，星星后缀仍播出`
+      })
+      await check('⑧a 无页面报错', async () => {
+        const errs = await pageErrors(page)
+        assert(errs.length === 0, `页面报错：${errs.join('; ')}`)
+        return '无 pageerror'
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑨ 答错揭示 + 两段顺序播
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('⑨ 答错揭示：显示去前缀、两段顺序播（答错前缀→讲解）', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const prefixText = `答错了，正确答案是 ${q.options[q.answer]}。`
+        const prefixUrl = await cacheUrlFor(CLOUD_VOICES[0], prefixText)
+        const explainUrl = await cacheUrlFor(CLOUD_VOICES[0], q.explain)
+        routes.set(prefixUrl, audioBody('audio/mpeg'))
+        routes.set(explainUrl, audioBody('audio/mpeg'))
+        const wrongText = q.options.find((o, i) => i !== q.answer)
+        const beforeAudio = await audioPlayedCount(page)
+        await clickOption(page, wrongText)
+        await page.waitForSelector('.wrong-box', { timeout: 5000 })
+        const shown = (await page.locator('.wrong-box .explain').innerText()).trim()
+        assert(shown === stripWrongPrefix(q.explain), `显示讲解不符：${JSON.stringify(shown)}`)
+        assert(!shown.startsWith('太棒了') && !shown.startsWith('答对'), `显示讲解仍带前缀：${shown}`)
+        await waitAudioPlayed(page, beforeAudio + 2)
+        const paths = await audioPaths(fetchLog)
+        assert(
+          JSON.stringify(paths) === JSON.stringify([prefixUrl, explainUrl]),
+          `两段顺序不符：${JSON.stringify(paths)}`,
+        )
+        assert((await spokenCount(page)) === 0, '两段命中时不应回落系统语音')
+        return `${q.id} 答错揭示正常，两段按序播完`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑩ 练功房回归（系统语音路径：题目 + 答错两段 + 答对无星星）
+  {
+    const { ctx, page } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('⑩ 练功房回归（题目/答错/答对均走同一套朗读逻辑）', async () => {
+        await gotoHome(page, base)
+        await page.locator('button', { hasText: '进练功房' }).first().click()
+        await page.waitForSelector('.module-grid', { timeout: 5000 })
+        await page.locator('.module-card', { hasText: '补数对' }).first().click()
+        await page.waitForSelector('.quiz-title', { timeout: 5000 })
+        await sleep(100)
+        // 题目朗读（全缓存缺失 → 系统语音）
+        let q = await quizQuestion(page)
+        let before = await spokenCount(page)
+        await page.locator('.speak-btn').click()
+        let u = await lastSpoken(page, before)
+        assert(u.text === `${q.story} ${q.question}`, `练功房题目朗读文本不符：${u.text}`)
+        // 第 1 题答错：两段系统语音（答错前缀 → 原始讲解）
+        const wrongText = q.options.find((o, i) => i !== q.answer)
+        before = await spokenCount(page)
+        await clickOption(page, wrongText)
+        await page.waitForSelector('.wrong-box', { timeout: 5000 })
+        await page.waitForFunction((n) => window.__spoken.length >= n + 2, before, { timeout: 5000 })
+        const spoken = await page.evaluate(() => window.__spoken.slice(-2))
+        assert(spoken[0].text === `答错了，正确答案是 ${q.options[q.answer]}。`, `练功房答错第 1 段不符：${spoken[0].text}`)
+        assert(spoken[1].text === q.explain, `练功房答错第 2 段应用原始讲解：${spoken[1].text}`)
+        assert(!spoken[1].text.includes('太棒了'), '练功房答错朗读含太棒了')
+        const shownWrong = (await page.locator('.wrong-box .explain').innerText()).trim()
+        assert(shownWrong === stripWrongPrefix(q.explain), '练功房答错显示讲解不符')
+        // 第 2 题答对：两段系统语音（表扬 → 讲解），无星星后缀
+        await page.locator('button.primary', { hasText: '下一题' }).click()
+        await sleep(200)
+        q = await quizQuestion(page)
+        before = await spokenCount(page)
+        await clickOption(page, q.options[q.answer])
+        await page.waitForSelector('.correct-box', { timeout: 5000 })
+        await page.waitForFunction((n) => window.__spoken.length >= n + 2, before, { timeout: 5000 })
+        const spokenOk = await page.evaluate(() => window.__spoken.slice(-2))
+        assert(PRAISES.includes(spokenOk[0].text), `练功房答对第 1 段应为表扬语：${spokenOk[0].text}`)
+        assert(spokenOk[1].text === q.explain, `练功房答对第 2 段应为讲解：${spokenOk[1].text}`)
+        assert(!spokenOk.some((s) => s.text.includes('加 1 颗星星')), '练功房不应读星星后缀')
+        const errs = await pageErrors(page)
+        assert(errs.length === 0, `页面报错：${errs.join('; ')}`)
+        return `${q.id} 练功房题目/答错/答对均正常`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑪ crypto.subtle 不可用 → 直接系统语音（浏览器侧覆盖 crypto）
+  {
+    const { ctx, page, fetchLog } = await newPage({
+      presetCloud: 'xiaoxiao',
+      extraInit: `(() => {
+        window.__cryptoStubbed = false;
+        try {
+          Object.defineProperty(window, 'crypto', { value: undefined, configurable: true });
+          window.__cryptoStubbed = window.crypto === undefined;
+        } catch (e) { window.__cryptoStubError = String(e); }
+      })();`,
+    })
+    try {
+      const stubbed = await page.evaluate(() => window.__cryptoStubbed)
+      if (!stubbed) {
+        const err = await page.evaluate(() => window.__cryptoStubError ?? '未知原因')
+        skip('⑪ crypto.subtle 不可用 → 直接系统语音', `浏览器侧无法覆盖 window.crypto（${err}），Node 侧 ⓪c 已覆盖同一分支`)
+      } else {
+        await check('⑪ crypto.subtle 不可用 → 直接系统语音', async () => {
+          await gotoHome(page, base)
+          await openFirstQuiz(page)
+          const q = await quizQuestion(page)
+          const before = await spokenCount(page)
+          await page.locator('.speak-btn').click()
+          const u = await lastSpoken(page, before)
+          assert(u.text === `${q.story} ${q.question}`, `系统语音文本不符：${u.text}`)
+          assert((await audioPaths(fetchLog)).length === 0, `subtle 不可用时不应请求 /audio/：${JSON.stringify(await audioPaths(fetchLog))}`)
+          return 'crypto 被覆盖后题目直读系统语音，零 /audio/ 请求'
+        })
+      }
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  await browser.close()
+  server.close()
+  const failed = results.filter((r) => !r.ok)
+  const skipped = results.filter((r) => r.skipped)
+  const passed = results.filter((r) => r.ok && !r.skipped)
+  console.log(`\n${passed.length} 通过 / ${skipped.length} 跳过 / ${failed.length} 失败，共 ${results.length} 项`)
+  if (failed.length > 0) {
+    console.log('失败：' + failed.map((r) => r.name).join('；'))
+    process.exit(1)
+  }
+}
+
+main().catch((e) => {
+  console.error('自查脚本异常：', e)
+  process.exit(2)
+})

@@ -1,12 +1,208 @@
 /// <reference types="@cloudflare/workers-types" />
-// 数字探险岛 Worker：只做两件事——
+// 数字探险岛 Worker：
 // 1. /api/progress：进度保存（POST）与读取（GET），存 D1 progress 表；
-// 2. 其他路径：回退到静态资源（Vite 构建产物），SPA 路由返回 index.html。
+// 2. GET /audio/<hash>.<ext>：从 R2 桶取预生成 TTS 音频（Edge-TTS MP3 / marin MP3
+//    预生成，另有 marin WAV 按需合成缓存）；
+// 3. POST /api/tts：仅 marin，按需调 OpenAI Realtime 合成（先查 R2 缓存，
+//    未命中才合成，合成后写 R2 再返回；失败返回 JSON 错误，绝不返回假音频）；
+// 4. 其他路径：回退到静态资源（Vite 构建产物），SPA 路由返回 index.html。
 // 无登录、无个人信息；device_id 只是本机随机串，用来区分设备。
 
 export interface Env {
   DB: D1Database
   ASSETS: Fetcher
+  AUDIO: R2Bucket
+  OPENAI_API_KEY: string
+}
+
+// marin 缓存 key 规范文本（必须与应用端一致，固定键顺序）：
+// {"provider":"openai-realtime","voice":"marin","model":"gpt-realtime-2.1-mini","schema":"v1","text":"<text>"}
+// 的 sha256 十六进制。Edge-TTS 的 key 规范（供核对，不由 Worker 生成）：
+// {"provider":"edge-tts","voice":"<voice>","rate":"-10%","schema":"v1","text":"<text>"} 的 sha256。
+const REALTIME_URL = 'wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini'
+const TTS_INSTRUCTIONS =
+  '你是普通话朗读器。仅朗读用户提供的正文，不回答题目，不解释、不增删文字。语速自然偏慢。'
+
+class UpstreamError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function marinCacheKey(text: string): Promise<string> {
+  // JSON.stringify 按插入顺序写键，与规范文本的固定键顺序一致。
+  const canonical = JSON.stringify({
+    provider: 'openai-realtime',
+    voice: 'marin',
+    model: 'gpt-realtime-2.1-mini',
+    schema: 'v1',
+    text,
+  })
+  return sha256Hex(canonical)
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return bytes
+}
+
+function pcmToWav(pcm: Uint8Array): ArrayBuffer {
+  const header = new ArrayBuffer(44)
+  const v = new DataView(header)
+  v.setUint32(0, 0x52494646, false) // "RIFF"
+  v.setUint32(4, 36 + pcm.length, true)
+  v.setUint32(8, 0x57415645, false) // "WAVE"
+  v.setUint32(12, 0x666d7420, false) // "fmt "
+  v.setUint32(16, 16, true)
+  v.setUint16(20, 1, true) // PCM
+  v.setUint16(22, 1, true) // 单声道
+  v.setUint32(24, 24000, true)
+  v.setUint32(28, 24000 * 2, true) // byte rate
+  v.setUint16(32, 2, true) // block align
+  v.setUint16(34, 16, true) // 16 bit
+  v.setUint32(36, 0x64617461, false) // "data"
+  v.setUint32(40, pcm.length, true)
+  const out = new Uint8Array(44 + pcm.length)
+  out.set(new Uint8Array(header), 0)
+  out.set(pcm, 44)
+  return out.buffer
+}
+
+// 用 Worker 内 WebSocket（fetch Upgrade 方式）调 OpenAI Realtime，GA 形状：
+// 无 OpenAI-Beta 头，session.update 带 model、output_modalities audio、
+// input PCM 24kHz + semantic_vad、output PCM 24kHz + voice marin。
+// 返回拼接好的 PCM16LE（单声道 24kHz）字节。
+async function synthesizeMarin(text: string, apiKey: string): Promise<Uint8Array> {
+  let resp: Response
+  try {
+    resp = await fetch(REALTIME_URL, {
+      headers: { Upgrade: 'websocket', Authorization: `Bearer ${apiKey}` },
+    })
+  } catch {
+    throw new UpstreamError(503, 'realtime_unreachable')
+  }
+  const ws = resp.webSocket
+  if (!ws) {
+    // 握手被拒：按实际 HTTP 状态返回（401/429 等），其余归为 503。
+    const status = resp.status === 401 || resp.status === 429 ? resp.status : 503
+    throw new UpstreamError(status, `realtime_handshake_${resp.status}`)
+  }
+  ws.accept()
+  const chunks: Uint8Array[] = []
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new UpstreamError(503, 'realtime_timeout'))
+      }, 60000)
+      const fail = (err: UpstreamError) => {
+        clearTimeout(timer)
+        reject(err)
+      }
+      ws.addEventListener('message', (event) => {
+        let data: {
+          type?: string
+          delta?: string
+          error?: { code?: string; message?: string }
+          response?: { status?: string }
+        }
+        try {
+          data = JSON.parse(typeof event.data === 'string' ? event.data : '') as typeof data
+        } catch {
+          return
+        }
+        if (data.type === 'error') {
+          const code = data.error?.code ?? ''
+          const status =
+            code === 'invalid_api_key' || code === 'authentication_error'
+              ? 401
+              : code === 'rate_limit_exceeded'
+                ? 429
+                : 503
+          fail(new UpstreamError(status, data.error?.message ?? 'realtime_error'))
+          return
+        }
+        if (data.type === 'session.updated') {
+          ws.send(
+            JSON.stringify({
+              type: 'conversation.item.create',
+              item: {
+                type: 'message',
+                role: 'user',
+                content: [{ type: 'input_text', text }],
+              },
+            }),
+          )
+          ws.send(JSON.stringify({ type: 'response.create', response: { output_modalities: ['audio'] } }))
+          return
+        }
+        if (data.type === 'response.output_audio.delta' && typeof data.delta === 'string') {
+          chunks.push(base64ToBytes(data.delta))
+          return
+        }
+        if (data.type === 'response.done') {
+          clearTimeout(timer)
+          if (data.response?.status === 'completed') resolve()
+          else fail(new UpstreamError(503, 'realtime_incomplete'))
+        }
+      })
+      ws.addEventListener('close', () => fail(new UpstreamError(503, 'realtime_closed')))
+      ws.addEventListener('error', () => fail(new UpstreamError(503, 'realtime_error')))
+      ws.send(
+        JSON.stringify({
+          type: 'session.update',
+          session: {
+            type: 'realtime',
+            model: 'gpt-realtime-2.1-mini',
+            output_modalities: ['audio'],
+            instructions: TTS_INSTRUCTIONS,
+            audio: {
+              input: {
+                format: { type: 'audio/pcm', rate: 24000 },
+                turn_detection: { type: 'semantic_vad' },
+              },
+              output: {
+                format: { type: 'audio/pcm', rate: 24000 },
+                voice: 'marin',
+              },
+            },
+          },
+        }),
+      )
+    })
+  } finally {
+    try {
+      ws.close()
+    } catch {
+      // 已关闭
+    }
+  }
+  const total = chunks.reduce((n, c) => n + c.length, 0)
+  const pcm = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    pcm.set(c, offset)
+    offset += c.length
+  }
+  return pcm
+}
+
+function audioResponse(body: BodyInit, contentType: string): Response {
+  return new Response(body, {
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Access-Control-Allow-Origin': '*',
+    },
+  })
 }
 
 function json(data: unknown, status = 200): Response {
@@ -78,10 +274,57 @@ export default {
           )
         }
 
+        if (url.pathname === '/api/tts' && request.method === 'POST') {
+          const body = await readJson(request)
+          if (!body) return json({ error: 'invalid_json' }, 400)
+          const voice = String(body.voice ?? '')
+          if (voice !== 'marin') return json({ error: 'invalid_voice' }, 400)
+          const text = body.text
+          if (typeof text !== 'string' || text.length < 1 || text.length > 300) {
+            return json({ error: 'invalid_text' }, 400)
+          }
+          const hash = await marinCacheKey(text)
+          // 缓存查询先查预生成的 <hash>.mp3，再查按需合成的 <hash>.wav：
+          // 两者共用同一 hash（hash 只由规范文本算，与格式无关）。按需合成
+          // 仍存 <hash>.wav，因为 Worker 内无 MP3 编码器。
+          const cachedMp3 = await env.AUDIO.get(`${hash}.mp3`)
+          if (cachedMp3) return audioResponse(cachedMp3.body, 'audio/mpeg')
+          const cachedWav = await env.AUDIO.get(`${hash}.wav`)
+          if (cachedWav) return audioResponse(cachedWav.body, 'audio/wav')
+          const key = `${hash}.wav`
+          const apiKey = env.OPENAI_API_KEY ?? ''
+          if (!apiKey) return json({ error: 'tts_unavailable' }, 503)
+          try {
+            const pcm = await synthesizeMarin(text, apiKey)
+            if (pcm.length === 0 || pcm.length % 2 !== 0) {
+              return json({ error: 'tts_failed' }, 503)
+            }
+            const wav = pcmToWav(pcm)
+            await env.AUDIO.put(key, wav)
+            return audioResponse(wav, 'audio/wav')
+          } catch (err) {
+            if (err instanceof UpstreamError) {
+              return json({ error: 'tts_failed', message: err.message }, err.status)
+            }
+            throw err
+          }
+        }
+
         return json({ error: 'not found' }, 404)
       } catch {
         return json({ error: 'server_error', message: '服务器出错了，请稍后重试' }, 500)
       }
+    }
+
+    // GET /audio/<hash>.<ext>：R2 预生成音频。优先于静态资源回退，
+    // 绝不落到 SPA index.html；未命中返回 JSON 404，不返回假音频。
+    if (url.pathname.startsWith('/audio/')) {
+      if (request.method !== 'GET') return json({ error: 'not_found' }, 404)
+      const m = /^\/audio\/([0-9a-fA-F]{64})\.(mp3|wav)$/.exec(url.pathname)
+      if (!m) return json({ error: 'not_found' }, 404)
+      const obj = await env.AUDIO.get(`${m[1]}.${m[2]}`)
+      if (!obj) return json({ error: 'not_found' }, 404)
+      return audioResponse(obj.body, m[2] === 'mp3' ? 'audio/mpeg' : 'audio/wav')
     }
 
     // GitHub Pages 构建产物引用 /NumberLogicQuest/assets/...，

@@ -14,13 +14,23 @@ import type { PracticeProgress } from './api'
 import {
   isSpeechSupported,
   speakText,
-  stopSpeaking,
   listChineseVoices,
   getSavedVoiceName,
   saveVoiceName,
   previewVoice,
   stripWrongPrefix,
+  PREVIEW_TEXT,
 } from './speech'
+import {
+  CLOUD_VOICES,
+  getPreferredCloudVoice,
+  previewCloudVoice,
+  setPreferredCloudVoice,
+  speakSegments,
+  speakVoiceText,
+  stopVoice,
+} from './voice'
+import type { CloudVoiceId } from './voice'
 
 type View =
   | { name: 'home' }
@@ -204,14 +214,21 @@ function ProgressRing({ done, total }: { done: number; total: number }) {
 }
 
 // ---------- 朗读声音选择器（首页“先练方法”卡片下方） ----------
-// 只列浏览器本机提供的中文语音（免费系统语音，不接云端 TTS）；
-// 选后立即存本机 localStorage（number-logic-quest-voice-v1，只存 name 字符串，
-// 每台设备各存各的，不走 D1 同步），以后所有朗读都用该语音；
-// 未选定前默认行为不变；列表后台加载，不阻塞做题。
+// 上半区云端声音不依赖 speechSynthesis：无系统语音的设备也照常显示可用；
+// 下半区系统语音列表只在 supported 时渲染（不支持时显示提示，不阻塞云声音）。
+// 上半区：云端声音（晓晓 / 云扬 / marin，缓存音频优先，取不到时按链自动兜底，
+// 最后用系统语音）+“跟随系统默认”一行；选后立即存本机 localStorage
+// （number-logic-quest-cloud-voice-v1，与系统语音键分开存，互不干扰）。
+// 下半区：只列浏览器本机提供的中文语音（免费系统语音）；选后立即存本机
+// localStorage（number-logic-quest-voice-v1，只存 name 字符串，每台设备各存
+// 各的，不走 D1 同步），以后所有系统语音朗读都用该语音；未选定前默认行为不变；
+// 列表后台加载，不阻塞做题。
 function VoicePicker({ supported }: { supported: boolean }) {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[] | null>(null)
   const [saved, setSaved] = useState<string | null>(() => getSavedVoiceName())
   const [previewing, setPreviewing] = useState<string | null>(null)
+  const [cloudVoice, setCloudVoice] = useState<CloudVoiceId>(() => getPreferredCloudVoice())
+  const [previewingCloud, setPreviewingCloud] = useState<string | null>(null)
 
   useEffect(() => {
     if (!supported) return
@@ -229,8 +246,6 @@ function VoicePicker({ supported }: { supported: boolean }) {
     }
   }, [supported])
 
-  if (!supported) return null
-
   function select(name: string) {
     saveVoiceName(name)
     setSaved(name)
@@ -244,6 +259,32 @@ function VoicePicker({ supported }: { supported: boolean }) {
     previewVoice(v, () => setPreviewing((cur) => (cur === v.name ? null : cur)))
   }
 
+  function selectCloud(id: CloudVoiceId) {
+    setPreferredCloudVoice(id)
+    setCloudVoice(id)
+  }
+  function previewCloud(id: Exclude<CloudVoiceId, 'system'>) {
+    setPreviewingCloud(id)
+    void previewCloudVoice(id, {
+      onEnd: () => setPreviewingCloud((cur) => (cur === id ? null : cur)),
+    })
+  }
+  // “跟随系统默认”行试听走现有 previewVoice：用已选的本机语音，
+  // 未选则用 zh-CN 优先的默认语音；本机中文语音列表还没加载出来时用 speakText
+  //（它内部同样走 pickVoice，不改保存的选择）。
+  function previewSystemRow() {
+    // 无系统语音的设备上不启动试听（speakText 会静默返回，回调不触发，按钮会卡住）。
+    if (!supported) return
+    setPreviewingCloud('system')
+    const done = () => setPreviewingCloud((cur) => (cur === 'system' ? null : cur))
+    const v =
+      voices?.find((x) => x.name === saved) ??
+      voices?.find((x) => x.lang.replace('_', '-').toLowerCase() === 'zh-cn') ??
+      voices?.[0]
+    if (v) previewVoice(v, done)
+    else void speakText(PREVIEW_TEXT, done)
+  }
+
   const savedMissing =
     voices !== null && saved !== null && !voices.some((v) => v.name === saved)
 
@@ -251,7 +292,68 @@ function VoicePicker({ supported }: { supported: boolean }) {
     <div className="card" data-testid="voice-picker">
       <h2>🔊 朗读声音</h2>
       <p className="muted">
-        选一个本设备自带的中文声音，以后题目、答对、答错、练功房都用它来读。不选就用系统默认声音。
+        先选云端声音：晓晓、云扬、marin，缓存音频优先，取不到时自动换下一个，最后用系统语音。
+        选“跟随系统默认”则只用本设备自带的中文声音，不走云端。
+      </p>
+      {CLOUD_VOICES.map((v) => (
+        <div
+          key={v.id}
+          className={'voice-row' + (cloudVoice === v.id ? ' selected' : '')}
+          data-testid="cloud-voice-row"
+          data-cloud-voice={v.id}
+        >
+          <button
+            type="button"
+            className="voice-select"
+            data-testid="cloud-voice-select"
+            aria-pressed={cloudVoice === v.id}
+            onClick={() => selectCloud(v.id)}
+          >
+            <span className="voice-name">{v.label}</span>
+            <span className="voice-lang">{v.provider === 'edge-tts' ? 'Edge-TTS' : 'OpenAI'} · {v.tag}</span>
+            {cloudVoice === v.id && <span className="voice-selected-tag">✓ 已选</span>}
+          </button>
+          <button
+            type="button"
+            className="voice-preview"
+            data-testid="cloud-voice-preview"
+            disabled={previewingCloud === v.id}
+            onClick={() => previewCloud(v.id)}
+          >
+            {previewingCloud === v.id ? '🔊 试听中…' : '试听'}
+          </button>
+        </div>
+      ))}
+      <div
+        className={'voice-row' + (cloudVoice === 'system' ? ' selected' : '')}
+        data-testid="cloud-voice-row"
+        data-cloud-voice="system"
+      >
+        <button
+          type="button"
+          className="voice-select"
+          data-testid="cloud-voice-select"
+          aria-pressed={cloudVoice === 'system'}
+          onClick={() => selectCloud('system')}
+        >
+          <span className="voice-name">跟随系统默认</span>
+          <span className="voice-lang">只用本设备自带的中文声音</span>
+          {cloudVoice === 'system' && <span className="voice-selected-tag">✓ 已选</span>}
+        </button>
+        <button
+          type="button"
+          className="voice-preview"
+          data-testid="cloud-voice-preview"
+          disabled={previewingCloud === 'system'}
+          onClick={previewSystemRow}
+        >
+          {previewingCloud === 'system' ? '🔊 试听中…' : '试听'}
+        </button>
+      </div>
+      {supported ? (
+        <>
+      <p className="muted">
+        本设备自带的中文声音（只在选“跟随系统默认”时用；不选就用系统默认声音）：
       </p>
       {voices === null ? (
         <p className="muted">正在加载本设备语音…</p>
@@ -297,6 +399,10 @@ function VoicePicker({ supported }: { supported: boolean }) {
             </button>
           )}
         </>
+      )}
+        </>
+      ) : (
+        <p className="muted">本设备不支持系统语音，云端声音仍可正常使用。</p>
       )}
     </div>
   )
@@ -421,16 +527,17 @@ export default function App() {
       } else {
         setProgress(recordAnswer(quizQ.id, quizQ.module, true))
       }
-      // 反馈自动朗读：与题目朗读共用 speaking 状态与 speakText（同一语速音调）；
-      // speakText 开头先 cancel，正在读的题目会被先停掉，不重叠。
-      // 读的就是屏幕反馈区文字：表扬语 + 讲解（+ 岛内“加 1 颗星星”）。
+      // 反馈自动朗读：走新语音模块（云音频优先、系统语音兜底），与题目朗读
+      // 共用 speaking 状态；speakSegments 开头先停掉正在读的题目，不重叠。
+      // 读的就是屏幕反馈区文字，分段顺序播：表扬语 → 讲解（+ 岛内“加 1 颗星星”）；
+      // 任一段全链失败则该段跳过、继续下一段，不整段静默。
       if (speechSupported) {
         setSpeaking(true)
-        void speakText(
+        void speakSegments(
           isPractice
-            ? `${stripEmoji(newPraise)} ${quizQ.explain}`
-            : `${stripEmoji(newPraise)} ${quizQ.explain} 加 1 颗星星`,
-          () => setSpeaking(false),
+            ? [stripEmoji(newPraise), quizQ.explain]
+            : [stripEmoji(newPraise), quizQ.explain, '加 1 颗星星'],
+          { onEnd: () => setSpeaking(false) },
         )
       }
     } else {
@@ -448,15 +555,16 @@ export default function App() {
       } else {
         setProgress(recordAnswer(quizQ.id, quizQ.module, false))
       }
-      // 读的就是屏幕反馈区文字：答错了 + 正确答案 + 去前缀后的讲解（显示与朗读同一份文本）。
+      // 读的就是屏幕反馈区文字，分两段顺序播：答错前缀 → 讲解。
       // 注意：这里不套 stripEmoji——正确答案本身可能是 emoji（如 ⭕），去掉它会把答案读空；
       // 讲解经核对不含 emoji（400 题 0 处），所以整句直接读。
-      // stripWrongPrefix 是安全兜底：新版讲解不以“答对/太棒了”开头，正常情况下不触发。
+      // 音频用原始 explain 的 hash（显示仍用 stripWrongPrefix 处理，两者正常情况下相同，
+      // stripWrongPrefix 只是安全兜底：新版讲解不以“答对/太棒了”开头）。
       if (speechSupported) {
         setSpeaking(true)
-        void speakText(
-          `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。${stripWrongPrefix(quizQ.explain)}`,
-          () => setSpeaking(false),
+        void speakSegments(
+          [`答错了，正确答案是 ${quizQ.options[quizQ.answer]}。`, quizQ.explain],
+          { onEnd: () => setSpeaking(false) },
         )
       }
     }
@@ -491,23 +599,26 @@ export default function App() {
   }
 
   // ---------- 朗读题干：先读故事，再读问题；再点一次停止 ----------
+  // 走新语音模块（云音频优先、系统语音兜底）；文本与原来一致：story + " " + question。
   function toggleSpeak() {
     if (!quizQ || (view.name !== 'quiz' && view.name !== 'practice-quiz')) return
     if (speaking) {
-      stopSpeaking()
+      stopVoice()
       setSpeaking(false)
       return
     }
     setSpeaking(true)
-    void speakText(`${quizQ.story} ${quizQ.question}`, () => setSpeaking(false))
+    void speakVoiceText(`${quizQ.story} ${quizQ.question}`, {
+      onEnd: () => setSpeaking(false),
+    })
   }
 
   // 朗读自动停止：换题、离开做题页时都停；组件卸载时也停
   useEffect(() => {
-    stopSpeaking()
+    stopVoice()
     setSpeaking(false)
   }, [view.name, quizQ?.id])
-  useEffect(() => () => stopSpeaking(), [])
+  useEffect(() => () => stopVoice(), [])
 
   // Web 端键盘操作：1–4 / A–D 选答案，Enter 下一题，H 看提示，← → 换题（仅岛内；练功房按队列顺序练，不跳题）
   useEffect(() => {
