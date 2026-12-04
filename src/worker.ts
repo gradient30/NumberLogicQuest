@@ -19,7 +19,9 @@ export interface Env {
 // {"provider":"openai-realtime","voice":"marin","model":"gpt-realtime-2.1-mini","schema":"v1","text":"<text>"}
 // 的 sha256 十六进制。Edge-TTS 的 key 规范（供核对，不由 Worker 生成）：
 // {"provider":"edge-tts","voice":"<voice>","rate":"-10%","schema":"v1","text":"<text>"} 的 sha256。
-const REALTIME_URL = 'wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini'
+// 注意：Worker 内用 fetch 发起 WebSocket 握手时，URL 必须用 https:// 方案
+// （fetch 不接受 wss://，会直接抛错）；运行时按 Upgrade 头完成握手。
+const REALTIME_URL = 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini'
 const TTS_INSTRUCTIONS =
   '你是普通话朗读器。仅朗读用户提供的正文，不回答题目，不解释、不增删文字。语速自然偏慢。'
 
