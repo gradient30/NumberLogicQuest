@@ -18,6 +18,7 @@ import {
 import type { LadderState } from './data/ladder'
 import { getDeviceId, loadPracticeProgress, loadProgress, recordPracticeGroup, savePracticeProgress } from './api'
 import type { PracticeProgress, Progress } from './api'
+import { HABITS_KEY } from './habitsApi'
 
 export const LADDER_KEY = 'number-logic-quest-ladder-v1'
 export const PARENT_PREVIEW_KEY = 'number-logic-quest-parent-preview-v1'
@@ -200,6 +201,7 @@ export function clearLocalLearningProgress(): void {
     localStorage.removeItem('number-logic-quest-progress-v1')
     localStorage.removeItem('number-logic-quest-practice-v1')
     localStorage.removeItem(LADDER_KEY)
+    localStorage.removeItem(HABITS_KEY)
     setParentPreview(false)
   } catch {
     // 忽略

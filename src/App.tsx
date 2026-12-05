@@ -60,6 +60,24 @@ import {
   magicEarned,
   magicUnlocked,
 } from './data/magic'
+// 生活习惯小岛（5 模块、50 道，见 src/data/habits.ts；存储见 habitsApi.ts）
+import {
+  HABIT_COPY,
+  HABIT_MODULES,
+  itemsOfModule,
+} from './data/habits'
+import type { HabitItem } from './data/habits'
+import {
+  habitCompletedModules,
+  habitMedalCount,
+  habitMedalEarned,
+  habitModuleAnsweredCount,
+  loadHabitsState,
+  recordHabitAnswer,
+  recordHabitMedal,
+} from './habitsApi'
+import type { HabitsState } from './habitsApi'
+import { HabitArt, HabitArtStyles, HabitPlate, HabitVisual } from './components/habitArt'
 import {
   isSpeechSupported,
   speakText,
@@ -89,6 +107,8 @@ type View =
   | { name: 'ladder-quiz'; level: string; mode: 'train' | 'quiz' | 'review' }
   | { name: 'wrong-review'; module: number }
   | { name: 'magic'; magic: string }
+  | { name: 'habits' }
+  | { name: 'habit-quiz'; module: number; index: number }
   | { name: 'medals' }
   | { name: 'parent' }
   | { name: 'print' }
@@ -334,6 +354,7 @@ function TopNav({
       <div className="topnav-links">
         <button data-testid="nav-home" onClick={() => onNav({ name: 'home' })}>🏠 首页</button>
         <button data-testid="nav-practice" onClick={() => onNav({ name: 'practice' })}>🔧 练功房</button>
+        <button data-testid="nav-habits" onClick={() => onNav({ name: 'habits' })}>🌱 生活习惯小岛</button>
         <button data-testid="nav-parent" onClick={() => onNav({ name: 'parent' })}>👨‍👩‍👧 家长报告</button>
         <button data-testid="nav-settings" onClick={() => onNav({ name: 'settings' })}>⚙️ 设置</button>
       </div>
@@ -466,7 +487,7 @@ function ParentSettings({
       {preview && <p className="muted">👨‍👩‍👧 家长预览中：只看不记分。关掉开关回到孩子视图。</p>}
       <hr />
       <h3>清除本机学习进度</h3>
-      <p className="muted">清除本机的岛屿进度、练功房进度与升级之路进度（勋章、测验、复查一并清除），朗读声音设置不受影响。</p>
+      <p className="muted">清除本机的岛屿进度、练功房进度、升级之路进度与生活习惯小岛进度（勋章、测验、复查、习惯勋章一并清除），朗读声音设置不受影响。</p>
       {preview && (
         <p className="muted">家长预览打开时不能清除进度——这是进度写入操作；请先关掉家长预览再清除。</p>
       )}
@@ -715,6 +736,29 @@ export default function App() {
   const [ladder, setLadder] = useState<LadderState>(() => loadLadderState())
   // 家长预览（本机键 number-logic-quest-parent-preview-v1，默认关）
   const [preview, setPreview] = useState<boolean>(() => loadParentPreview())
+  // 生活习惯小岛状态（本机键 number-logic-quest-habits-v1，只存本机）
+  const [habits, setHabits] = useState<HabitsState>(() => loadHabitsState())
+  // 习惯做题会话（只在内存里）：本题步骤/配对/排序/餐盘/比赛状态；
+  // habitSession 只记本轮已答（内存，不写 localStorage），预览下也只用它判断
+  // “本轮做完一组”，绝不写任何进度键。
+  const [habitStep, setHabitStep] = useState(0)
+  const [habitPicked, setHabitPicked] = useState<number | null>(null)
+  const [habitSolved, setHabitSolved] = useState(false)
+  const [habitWrong, setHabitWrong] = useState(false)
+  const [habitChoiceOrder, setHabitChoiceOrder] = useState<number[]>([])
+  const [habitMatchOrder, setHabitMatchOrder] = useState<number[]>([])
+  const [habitMatchSelected, setHabitMatchSelected] = useState<number | null>(null)
+  const [habitMatched, setHabitMatched] = useState<number[]>([])
+  const [habitSortOrder, setHabitSortOrder] = useState<number[]>([])
+  const [habitSortPicked, setHabitSortPicked] = useState<number[]>([])
+  const [habitPlateChoices, setHabitPlateChoices] = useState<number[]>([])
+  const [habitCelebrate, setHabitCelebrate] = useState<{ module: number } | null>(null)
+  const [habitSession, setHabitSession] = useState<Record<string, boolean>>({})
+  const [raceRunning, setRaceRunning] = useState(false)
+  const [raceLeft, setRaceLeft] = useState(60)
+  const [raceEaten, setRaceEaten] = useState<string[]>([])
+  const [raceChewing, setRaceChewing] = useState<string | null>(null)
+  const [raceDone, setRaceDone] = useState(false)
   // 阶梯做题会话（训练/测验/小复查共用一套队列，与练功房队列同构）
   const [lqQueue, setLqQueue] = useState<string[]>([])
   const [lqPos, setLqPos] = useState(0)
@@ -997,6 +1041,237 @@ export default function App() {
     setOptionOrder(shuffle(qs[Math.min(index, qs.length - 1)].options.map((_, i) => i)))
   }
 
+  // ---------- 生活习惯小岛 ----------
+  // 做题页会话只在内存里；答题记录只在非预览时调 recordHabitAnswer，
+  // 授勋章只在非预览时调 recordHabitMedal。预览下只记内存 habitSession，
+  // 绝不写任何进度键（P0 红线，见 check-habits.mjs ⑤）。
+  function habitCurrentItem(): HabitItem | null {
+    if (view.name !== 'habit-quiz') return null
+    const items = itemsOfModule(view.module)
+    return items[Math.min(view.index, items.length - 1)] ?? null
+  }
+  function habitAnsweredHere(itemId: string): boolean {
+    return !!habits.answered[itemId] || !!habitSession[itemId]
+  }
+  function habitResetChoiceOrder(item: HabitItem, stepIdx: number) {
+    const step = item.steps[stepIdx]
+    if (step) setHabitChoiceOrder(shuffle(step.options.map((_, i) => i)))
+  }
+  function openHabitQuiz(module: number, index: number) {
+    const items = itemsOfModule(module)
+    const item = items[Math.min(index, items.length - 1)]
+    if (!item) return
+    stopVoice()
+    setSpeaking(false)
+    setHabitStep(0)
+    setHabitPicked(null)
+    setHabitSolved(false)
+    setHabitWrong(false)
+    setHabitCelebrate(null)
+    habitResetChoiceOrder(item, 0)
+    setHabitMatchOrder(item.kind === 'match' ? shuffle(item.steps[0].options.map((_, i) => i)) : [])
+    setHabitMatchSelected(null)
+    setHabitMatched([])
+    setHabitSortOrder(item.kind === 'sort' ? shuffle(item.steps[0].options.map((_, i) => i)) : [])
+    setHabitSortPicked([])
+    setHabitPlateChoices([])
+    setRaceRunning(false)
+    setRaceLeft(item.race?.seconds ?? 60)
+    setRaceEaten([])
+    setRaceChewing(null)
+    setRaceDone(false)
+    setView({ name: 'habit-quiz', module, index: Math.min(index, items.length - 1) })
+  }
+  function openHabitModule(module: number) {
+    const items = itemsOfModule(module)
+    const idx = items.findIndex((it) => !habitAnsweredHere(it.id))
+    openHabitQuiz(module, idx === -1 ? 0 : idx)
+  }
+  // 本题是否是该模块最后一道未答题（且勋章未授过）：庆祝语是否一起读。
+  function habitWillComplete(item: HabitItem): boolean {
+    if (preview) return false
+    if (habitMedalEarned(habits, item.module)) return false
+    return itemsOfModule(item.module).every((it) => it.id === item.id || !!habits.answered[it.id])
+  }
+  // 记一题：返回本次是否新授了模块勋章（庆祝块是否显示）。
+  function finishHabitItem(item: HabitItem, correct: boolean): boolean {
+    const willCelebrateStored = habitWillComplete(item)
+    setHabitSession((prev) => ({ ...prev, [item.id]: true }))
+    if (!preview) {
+      let s = recordHabitAnswer(item.module, item.id, correct)
+      if (willCelebrateStored) s = recordHabitMedal(item.module)
+      setHabits(s)
+      if (willCelebrateStored && s.medals[`H-M${item.module}`]) {
+        setHabitCelebrate({ module: item.module })
+        return true
+      }
+      return false
+    }
+    const doneInSession = itemsOfModule(item.module).every(
+      (it) => it.id === item.id || !!habits.answered[it.id] || !!habitSession[it.id],
+    )
+    if (doneInSession) {
+      setHabitCelebrate({ module: item.module })
+      return true
+    }
+    return false
+  }
+  function habitSpeak(texts: string[]) {
+    if (!speechSupported) return
+    setSpeaking(true)
+    void speakSegments(texts, { onEnd: () => setSpeaking(false) })
+  }
+  function habitSpeakQuestion() {
+    const item = habitCurrentItem()
+    if (!item) return
+    if (speaking) {
+      stopVoice()
+      setSpeaking(false)
+      return
+    }
+    const step = item.steps[item.kind === 'plate' ? habitStep : 0]
+    habitSpeak([item.scenario, step.question])
+  }
+  // choice / plate 共用：答对前进（plate 未到最后一步只进下一步），答错给提示重选，不罚。
+  function habitPickChoice(i: number) {
+    const item = habitCurrentItem()
+    if (!item || habitSolved) return
+    const stepIdx = item.kind === 'plate' ? habitStep : 0
+    const step = item.steps[stepIdx]
+    if (!step) return
+    setHabitPicked(i)
+    if (i === step.answer) {
+      setHabitWrong(false)
+      if (item.kind === 'plate' && stepIdx < item.steps.length - 1) {
+        setHabitPlateChoices((prev) => {
+          const next = [...prev]
+          next[stepIdx] = i
+          return next
+        })
+        habitSpeak([HABIT_COPY['habit-correct'], step.explain])
+        setHabitStep(stepIdx + 1)
+        setHabitPicked(null)
+        habitResetChoiceOrder(item, stepIdx + 1)
+        return
+      }
+      if (item.kind === 'plate') {
+        setHabitPlateChoices((prev) => {
+          const next = [...prev]
+          next[stepIdx] = i
+          return next
+        })
+      }
+      setHabitSolved(true)
+      const celebrated = finishHabitItem(item, true)
+      habitSpeak(
+        celebrated && !preview
+          ? [HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
+          : [HABIT_COPY['habit-correct'], step.explain],
+      )
+    } else {
+      setHabitWrong(true)
+      // choice / plate 答错也显示讲解并朗读（讲解含推理链，仍可重选，不罚）。
+      habitSpeak([HABIT_COPY['habit-wrong'], step.hint, step.explain])
+    }
+  }
+  // match：点两张卡配对；配对成功打勾，配错给提示重选；6 张全配对完成出讲解。
+  function habitPickMatch(displayIdx: number) {
+    const item = habitCurrentItem()
+    if (!item || habitSolved || item.kind !== 'match') return
+    const step = item.steps[0]
+    if (habitMatched.includes(displayIdx)) return
+    if (habitMatchSelected === null) {
+      setHabitMatchSelected(displayIdx)
+      return
+    }
+    const first = habitMatchSelected
+    const firstOrig = habitMatchOrder[first]
+    const thisOrig = habitMatchOrder[displayIdx]
+    if ((step.answer as number[])[firstOrig] === thisOrig) {
+      const matched2 = [...habitMatched, first, displayIdx]
+      setHabitMatched(matched2)
+      setHabitMatchSelected(null)
+      setHabitWrong(false)
+      if (matched2.length === step.options.length) {
+        setHabitSolved(true)
+        const celebrated = finishHabitItem(item, true)
+        habitSpeak(
+          celebrated && !preview
+            ? [HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
+            : [HABIT_COPY['habit-correct'], step.explain],
+        )
+      }
+    } else {
+      setHabitWrong(true)
+      setHabitMatchSelected(null)
+      habitSpeak([HABIT_COPY['habit-wrong'], step.hint])
+    }
+  }
+  // sort：点选排序；排对出讲解，排错给提示、“再试一次”清空重排。
+  function habitPickSort(displayPos: number) {
+    const item = habitCurrentItem()
+    if (!item || habitSolved || item.kind !== 'sort') return
+    const step = item.steps[0]
+    if (habitSortPicked.includes(displayPos)) return
+    const picked2 = [...habitSortPicked, displayPos]
+    setHabitSortPicked(picked2)
+    if (picked2.length === step.options.length) {
+      const origSeq = picked2.map((p) => habitSortOrder[p])
+      if (JSON.stringify(origSeq) === JSON.stringify(step.answer)) {
+        setHabitSolved(true)
+        const celebrated = finishHabitItem(item, true)
+        habitSpeak(
+          celebrated && !preview
+            ? [HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
+            : [HABIT_COPY['habit-correct'], step.explain],
+        )
+      } else {
+        setHabitWrong(true)
+        habitSpeak([HABIT_COPY['habit-wrong'], step.hint])
+      }
+    }
+  }
+  function habitRaceStars(eaten: number, starsAt: [number, number, number]): number {
+    return eaten >= starsAt[2] ? 3 : eaten >= starsAt[1] ? 2 : eaten >= starsAt[0] ? 1 : 0
+  }
+  // race 结算：时间到出星星与讲解；吃够 1 星线记为答对。
+  function finishRace() {
+    const item = habitCurrentItem()
+    if (!item || !item.race || raceDone) return
+    const stars = habitRaceStars(raceEaten.length, item.race.starsAt)
+    setRaceDone(true)
+    setRaceRunning(false)
+    const celebrated = finishHabitItem(item, stars >= 1)
+    habitSpeak(
+      celebrated && !preview
+        ? [HABIT_COPY['habit-race-timeup'], item.steps[0].explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
+        : [HABIT_COPY['habit-race-timeup'], item.steps[0].explain],
+    )
+  }
+  function startRace() {
+    const item = habitCurrentItem()
+    if (!item || !item.race || raceRunning || raceDone) return
+    setRaceRunning(true)
+    habitSpeak([item.scenario, item.steps[0].question])
+  }
+  // race 点食物：先显示“嚼一嚼 😋”瞬间（只显示、不朗读），再消失计分。
+  function raceClickFood(food: string) {
+    if (!raceRunning || raceDone || raceEaten.includes(food) || raceChewing === food) return
+    setRaceChewing(food)
+    window.setTimeout(() => {
+      setRaceEaten((prev) => (prev.includes(food) ? prev : [...prev, food]))
+      setRaceChewing((cur) => (cur === food ? null : cur))
+    }, 600)
+  }
+  function goNextHabit() {
+    if (view.name !== 'habit-quiz') return
+    stopVoice()
+    setSpeaking(false)
+    const items = itemsOfModule(view.module)
+    if (view.index + 1 < items.length) openHabitQuiz(view.module, view.index + 1)
+    else setView({ name: 'habits' })
+  }
+
   // ---------- 做题页共享逻辑（放顶层，供键盘操作复用） ----------
   // 岛内题、练功房题、阶梯题、错题重练共用同一套做题页：quizQ 按视图取题，语音/提示/反馈逻辑相同，
   // 区别只在记录去向（岛：recordAnswer，含星星与云端同步；练功房：只写本地，无星星；
@@ -1012,6 +1287,8 @@ export default function App() {
           : view.name === 'wrong-review'
             ? (questionById(wrongQueue[wrongPos]) ?? null)
             : null
+
+  const habitQuizKey = view.name === 'habit-quiz' ? `${view.module}-${view.index}` : ''
 
   function pickOption(i: number) {
     if (!quizQ || solved || (view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review')) return
@@ -1182,8 +1459,27 @@ export default function App() {
   useEffect(() => {
     stopVoice()
     setSpeaking(false)
-  }, [view.name, quizQ?.id])
+  }, [view.name, quizQ?.id, habitQuizKey])
   useEffect(() => () => stopVoice(), [])
+
+  // 吃饭小比赛计时：进行中每秒减 1，到 0 自动结算。
+  useEffect(() => {
+    if (view.name !== 'habit-quiz' || !raceRunning || raceDone) return
+    if (raceLeft <= 0) {
+      finishRace()
+      return
+    }
+    const t = window.setTimeout(() => setRaceLeft((v) => v - 1), 1000)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.name, raceRunning, raceDone, raceLeft])
+
+  // 比赛结算出现时滚动到结算区（390px 下首屏能看到星星与讲解；
+  // 结算块有 scroll-margin-top，吸顶计时行不会盖住星星）。
+  useEffect(() => {
+    if (!raceDone) return
+    document.querySelector('[data-testid="habit-race-result"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [raceDone])
 
   // 魔法庆祝自动朗读：进入庆祝页时读庆祝语 + 奖励语（走现有语音链）；
   // 预览下也读（朗读不写进度）。
@@ -1425,6 +1721,49 @@ export default function App() {
             </div>
           )
         })}
+
+        {/* 生活习惯小岛：5 模块卡片预览 + 进入按钮；进度行与家长报告同口径。 */}
+        <h2 className="section-title">🌱 {HABIT_COPY['habits-title']}</h2>
+        <div className="card" data-testid="habits-section">
+          <HabitArtStyles />
+          <p>{HABIT_COPY['habits-entry']}</p>
+          <p className="muted">{HABIT_COPY['habits-desc']}</p>
+          <p className="big-line" data-testid="habits-progress">
+            模块完成 <b>{habitCompletedModules(habits)}</b>/5 · 勋章 <b>{habitMedalCount(habits)}</b>/5 · 已答 <b>{Object.keys(habits.answered).length}</b>/50
+          </p>
+          <div className="module-grid">
+            {HABIT_MODULES.map((m) => {
+              const done = habitModuleAnsweredCount(habits, m.id)
+              const earned = habitMedalEarned(habits, m.id)
+              return (
+                <button
+                  key={m.id}
+                  className="module-card"
+                  style={{ borderTopColor: m.color }}
+                  data-testid="habit-module-card"
+                  data-module={m.id}
+                  onClick={() => openHabitModule(m.id)}
+                >
+                  <div className="module-emoji">{m.emoji}</div>
+                  <div className="module-name">{m.name}</div>
+                  <div className="module-desc">{m.desc}</div>
+                  <div className="module-progress">
+                    <span>
+                      {done}/10 题
+                    </span>
+                    <span>{earned ? `✅ ${m.medal.name}` : '▶ 开始'}</span>
+                  </div>
+                  <div className="mini-bar">
+                    <div style={{ width: `${(done / 10) * 100}%`, background: m.color }} />
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+          <button className="primary" data-testid="habits-enter" onClick={() => setView({ name: 'habits' })}>
+            进入生活习惯小岛 ▶
+          </button>
+        </div>
 
         <h2 className="section-title">🗺️ 探险地图 · 10 个岛屿</h2>
         {lockNotice && (
@@ -1750,6 +2089,8 @@ export default function App() {
               setProgress(loadProgress())
               setPracticeProgress(loadPracticeProgress())
               setLadder(loadLadderState())
+              setHabits(loadHabitsState())
+              setHabitSession({})
               setPreview(false)
               setView({ name: 'home' })
             }}
@@ -1832,6 +2173,31 @@ export default function App() {
             )
           })}
           <p className="muted">魔法关卡是庆祝检查点，复习已通过关卡的 3 道原题，不卡下一级阶梯；家长预览不发奖励。</p>
+        </div>
+
+        <div className="card" data-testid="parent-habits">
+          <h2>🌱 {HABIT_COPY['habits-title']}</h2>
+          <p className="big-line" data-testid="parent-habits-line">
+            <span style={{ whiteSpace: 'nowrap' }}>模块完成 <b>{habitCompletedModules(habits)}</b>/5</span> · <span style={{ whiteSpace: 'nowrap' }}>勋章 <b>{habitMedalCount(habits)}</b>/5</span> · <span style={{ whiteSpace: 'nowrap' }}>已答 <b>{Object.keys(habits.answered).length}</b>/50</span>
+          </p>
+          {HABIT_MODULES.map((m) => {
+            const done = habitModuleAnsweredCount(habits, m.id)
+            const earned = habitMedalEarned(habits, m.id)
+            return (
+              <div key={m.id} className="rate-row">
+                <span className="rate-name">
+                  {m.emoji} {m.name}
+                </span>
+                <div className="rate-bar">
+                  <div style={{ width: `${(done / 10) * 100}%`, background: m.color }} />
+                </div>
+                <span className="rate-num">
+                  {done}/10 · {earned ? `✅ ${m.medal.name}` : '勋章未获得'}
+                </span>
+              </div>
+            )
+          })}
+          <p className="muted">生活习惯小岛进度只保存在本机，不计入 400 题；家长预览不写进度、不发勋章。</p>
         </div>
 
         <div className="card">
@@ -2052,6 +2418,365 @@ export default function App() {
               ))}
             </div>
           ))}
+        </div>
+      </div>
+    )
+  }
+
+  // ---------- 生活习惯小岛：5 模块卡片页 ----------
+  if (view.name === 'habits') {
+    return (
+      <div className="app">
+        <TopNav onNav={setView} stars={totalStars} correct={correctCount} />
+        <PreviewBanner preview={preview} />
+        <HabitArtStyles />
+        <header className="page-header">
+          <button className="back" onClick={() => setView({ name: 'home' })}>
+            ← 回首页
+          </button>
+          <h1>🌱 {HABIT_COPY['habits-title']}</h1>
+          <p className="muted">{HABIT_COPY['habits-entry']}</p>
+          <p className="muted">{HABIT_COPY['habits-desc']}</p>
+        </header>
+        <div className="card" data-testid="habit-box">
+          <h2>🌱 {HABIT_COPY['habit-box-title']}</h2>
+          <p className="big-line">
+            习惯勋章 <b data-testid="habit-box-count">{habitMedalCount(habits)}</b>/5 枚
+          </p>
+          {habitMedalCount(habits) === 0 && <p className="muted">{HABIT_COPY['habit-box-empty']}</p>}
+          {habitMedalCount(habits) === 5 && <p className="muted">{HABIT_COPY['habit-box-complete']}</p>}
+          <div className="magic-slots">
+            {HABIT_MODULES.map((m) => {
+              const earned = habitMedalEarned(habits, m.id)
+              return (
+                <div
+                  key={m.id}
+                  className={'magic-slot' + (earned ? ' earned' : '')}
+                  data-testid="habit-slot"
+                  data-module={m.id}
+                  data-state={earned ? 'earned' : 'unearned'}
+                >
+                  <div className="magic-slot-name">
+                    {m.medal.emoji} {m.medal.name}
+                  </div>
+                  <div className="magic-slot-state">
+                    {earned
+                      ? `✅ 获得于 ${fmtDate(habits.medals[m.medal.id])}`
+                      : `🔒 做完${m.name}获得`}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+        <p className="big-line" data-testid="habits-progress">
+          模块完成 <b>{habitCompletedModules(habits)}</b>/5 · 勋章 <b>{habitMedalCount(habits)}</b>/5 · 已答 <b>{Object.keys(habits.answered).length}</b>/50
+        </p>
+        {HABIT_MODULES.map((m) => {
+          const items = itemsOfModule(m.id)
+          const done = habitModuleAnsweredCount(habits, m.id)
+          const earned = habitMedalEarned(habits, m.id)
+          return (
+            <div
+              key={m.id}
+              className="card"
+              data-testid="habit-module-card"
+              data-module={m.id}
+              style={{ borderTop: `4px solid ${m.color}` }}
+            >
+              <div className="module-emoji">{m.emoji}</div>
+              <h2>{m.name}</h2>
+              <p className="muted">{m.intro}</p>
+              <p className="big-line">
+                已答 {done}/10 题{earned ? ` · ✅ ${m.medal.name}` : ''}
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {items.map((it, idx) => (
+                  <button
+                    key={it.id}
+                    className="chip-btn"
+                    data-testid="habit-item-go"
+                    data-item={it.id}
+                    onClick={() => openHabitQuiz(m.id, idx)}
+                  >
+                    {habitAnsweredHere(it.id) ? '✅' : '○'} {it.title}
+                  </button>
+                ))}
+              </div>
+              <button
+                className="primary"
+                data-testid="habit-module-go"
+                data-module={m.id}
+                onClick={() => openHabitModule(m.id)}
+                style={{ marginTop: 12 }}
+              >
+                进入{m.name} ▶
+              </button>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  // ---------- 生活习惯小岛：做题页（按 kind 渲染；不进顶部导航） ----------
+  if (view.name === 'habit-quiz') {
+    const hItems = itemsOfModule(view.module)
+    const hItem = hItems[Math.min(view.index, hItems.length - 1)]
+    const hMod = HABIT_MODULES.find((m) => m.id === view.module) ?? HABIT_MODULES[0]
+    const hStepIdx = hItem.kind === 'plate' ? habitStep : 0
+    const hStep = hItem.steps[hStepIdx]
+    const hChoiceOrder =
+      habitChoiceOrder.length === hStep.options.length
+        ? habitChoiceOrder
+        : hStep.options.map((_, i) => i)
+    const hMatchOrder =
+      habitMatchOrder.length === 6 ? habitMatchOrder : hItem.steps[0].options.map((_, i) => i)
+    const hSortOrder =
+      habitSortOrder.length === hItem.steps[0].options.length
+        ? habitSortOrder
+        : hItem.steps[0].options.map((_, i) => i)
+    const hIsLast = view.index + 1 >= hItems.length
+    const hRaceStars = hItem.race ? habitRaceStars(raceEaten.length, hItem.race.starsAt) : 0
+    const hPlateSlots: (string | null)[] =
+      hItem.kind === 'plate'
+        ? hItem.steps.map((s, i) =>
+            habitPlateChoices[i] !== undefined ? s.options[habitPlateChoices[i]] : null,
+          )
+        : []
+    const hSolvedStep = hItem.kind === 'plate' ? hItem.steps[hItem.steps.length - 1] : hItem.steps[0]
+    return (
+      <div className="app">
+        <PreviewBanner preview={preview} />
+        <HabitArtStyles />
+        <header className="quiz-header">
+          <button className="back" onClick={() => setView({ name: 'habits' })}>
+            ← 生活习惯小岛
+          </button>
+          <span className="quiz-progress">
+            🌱 {hMod.name} · 第 {view.index + 1}/{hItems.length} 题
+          </span>
+        </header>
+        <div className="quiz-dots">
+          {hItems.map((it, i) => (
+            <span
+              key={it.id}
+              className={'quiz-dot' + (i === view.index ? ' current' : '') + (habitAnsweredHere(it.id) ? ' done' : '')}
+            />
+          ))}
+        </div>
+        <div className="card quiz-card" data-testid="habit-quiz" data-item={hItem.id} data-kind={hItem.kind}>
+          <h2 className="quiz-title">{hItem.title}</h2>
+          {speechSupported && (
+            <button
+              type="button"
+              className={'speak-btn' + (speaking ? ' speaking' : '')}
+              data-testid="habit-speak"
+              onClick={habitSpeakQuestion}
+              aria-label={speaking ? '停止朗读' : '朗读题目'}
+              aria-pressed={speaking}
+            >
+              {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+            </button>
+          )}
+          <p className="quiz-story">{hItem.scenario}</p>
+          <HabitVisual visual={hItem.visual} />
+          <p className="quiz-question">{hStep.question}</p>
+
+          {(hItem.kind === 'choice' || hItem.kind === 'plate') && (
+            <>
+              {hItem.kind === 'plate' && <HabitPlate slots={hPlateSlots} />}
+              <div className="options">
+                {hChoiceOrder.map((optIdx) => {
+                  const isAnswer = optIdx === hStep.answer
+                  const isPicked = habitPicked === optIdx
+                  let cls = 'option'
+                  if (habitSolved && isAnswer) cls += ' correct'
+                  else if (isPicked && !isAnswer) cls += ' wrong'
+                  return (
+                    <button
+                      key={optIdx}
+                      className={cls}
+                      data-testid="habit-option"
+                      data-option-index={optIdx}
+                      disabled={habitSolved}
+                      onClick={() => habitPickChoice(optIdx)}
+                    >
+                      {hStep.options[optIdx]}
+                    </button>
+                  )
+                })}
+              </div>
+            </>
+          )}
+
+          {hItem.kind === 'match' && (
+            <div className="options">
+              {hMatchOrder.map((origIdx, displayIdx) => {
+                const matched = habitMatched.includes(displayIdx)
+                const selected = habitMatchSelected === displayIdx
+                let cls = 'option'
+                if (matched) cls += ' correct'
+                else if (selected) cls += ' dim'
+                return (
+                  <button
+                    key={displayIdx}
+                    className={cls}
+                    data-testid="habit-match-card"
+                    data-card={displayIdx}
+                    data-matched={matched ? 'true' : 'false'}
+                    disabled={habitSolved || matched}
+                    onClick={() => habitPickMatch(displayIdx)}
+                  >
+                    {matched ? '✅ ' : ''}
+                    {hItem.steps[0].options[origIdx]}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {hItem.kind === 'sort' && (
+            <div className="options">
+              {hSortOrder.map((origIdx, displayPos) => {
+                const pickNo = habitSortPicked.indexOf(displayPos)
+                const picked = pickNo >= 0
+                return (
+                  <button
+                    key={displayPos}
+                    className={'option' + (picked ? ' dim' : '')}
+                    data-testid="habit-sort-card"
+                    data-card={displayPos}
+                    data-picked={picked ? 'true' : 'false'}
+                    disabled={habitSolved || picked}
+                    onClick={() => habitPickSort(displayPos)}
+                  >
+                    {picked ? `${pickNo + 1}. ` : ''}
+                    {hItem.steps[0].options[origIdx]}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {hItem.kind === 'race' && hItem.race && (
+            <div data-testid="habit-race">
+              {!raceRunning && !raceDone && (
+                <button className="primary" data-testid="habit-race-start" onClick={startRace}>
+                  开始吃饭小比赛 ▶
+                </button>
+              )}
+              {(raceRunning || raceDone) && (
+                <>
+                  <div className="habit-race-timer" data-testid="habit-race-timer">
+                    <p className="big-line" data-testid="habit-race-time">
+                      ⏱️ {raceDone ? '时间到了' : `还剩 ${raceLeft} 秒`}
+                    </p>
+                    <p className="big-line" data-testid="habit-race-eaten">
+                      吃了 {raceEaten.length} 个食物
+                    </p>
+                  </div>
+                  <div className="options habit-race-foods">
+                    {hItem.race.foods.map((food) => {
+                      const eaten = raceEaten.includes(food)
+                      const chewing = raceChewing === food
+                      return (
+                        <button
+                          key={food}
+                          className="option"
+                          data-testid="habit-race-food"
+                          data-food={food}
+                          data-eaten={eaten ? 'true' : 'false'}
+                          disabled={!raceRunning || raceDone || eaten}
+                          onClick={() => raceClickFood(food)}
+                          style={eaten ? { opacity: 0.35 } : undefined}
+                        >
+                          {chewing ? (
+                            <span className="habit-chew">嚼一嚼 😋</span>
+                          ) : (
+                            <>
+                              <HabitArt label={food} size={40} />
+                              {food}
+                            </>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
+              {raceDone && (
+                <div className="feedback correct-box pop" data-testid="habit-race-result">
+                  <div className="praise habit-star-pop" data-testid="habit-race-stars">
+                    {'⭐'.repeat(hRaceStars) || '没有星星'}
+                  </div>
+                  <div>{HABIT_COPY['habit-race-timeup']}</div>
+                  <div className="explain">{hItem.steps[0].explain}</div>
+                  <button
+                    className="chip-btn"
+                    data-testid="habit-race-again"
+                    onClick={() => {
+                      stopVoice()
+                      setSpeaking(false)
+                      setRaceRunning(false)
+                      setRaceLeft(hItem.race?.seconds ?? 60)
+                      setRaceEaten([])
+                      setRaceChewing(null)
+                      setRaceDone(false)
+                    }}
+                  >
+                    {HABIT_COPY['habit-race-again']}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {habitWrong && !habitSolved && (
+            <div className="feedback wrong-box" data-testid="habit-hint">
+              <div>{HABIT_COPY['habit-wrong']}</div>
+              <div className="hint-line">💡 {hStep.hint}</div>
+              {(hItem.kind === 'choice' || hItem.kind === 'plate') && (
+                <div className="explain">{hStep.explain}</div>
+              )}
+              {hItem.kind === 'sort' && (
+                <button
+                  className="chip-btn"
+                  data-testid="habit-sort-retry"
+                  onClick={() => {
+                    setHabitSortPicked([])
+                    setHabitWrong(false)
+                  }}
+                >
+                  {HABIT_COPY['habit-try-again']}
+                </button>
+              )}
+            </div>
+          )}
+
+          {habitSolved && (hItem.kind === 'choice' || hItem.kind === 'match' || hItem.kind === 'sort' || hItem.kind === 'plate') && (
+            <div className="feedback correct-box pop" data-testid="habit-feedback">
+              <div className="praise">{HABIT_COPY['habit-correct']}</div>
+              <div className="explain">{hSolvedStep.explain}</div>
+            </div>
+          )}
+
+          {habitCelebrate && (
+            <div className="feedback correct-box pop" data-testid="habit-celebrate">
+              <div className="praise habit-star-pop">⭐ {HABIT_COPY['habit-module-complete']}</div>
+              {preview ? (
+                <div className="explain">{HABIT_COPY['habit-preview-note']}</div>
+              ) : (
+                <div className="explain">{HABIT_COPY[`habit-m${habitCelebrate.module}-reward`]}</div>
+              )}
+            </div>
+          )}
+
+          {(habitSolved || raceDone) && (
+            <button className="primary" data-testid="habit-next" onClick={goNextHabit}>
+              {hIsLast ? '回生活习惯小岛 ▶' : '下一题 ▶'}
+            </button>
+          )}
         </div>
       </div>
     )

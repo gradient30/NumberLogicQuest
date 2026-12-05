@@ -177,6 +177,21 @@ button:disabled { opacity: 0.55; cursor: default; }
 .option.wrong { background: #ffe3e3; border-color: var(--red); color: #c92a2a; }
 .option.dim { opacity: 0.5; }
 
+/* ---- 生活习惯小岛：吃饭小比赛 ---- */
+/* 计时行吸顶：进行中“还剩 X 秒 / 吃了 N 个”不滚出视野 */
+.habit-race-timer {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 12px;
+  background: #fff; border-radius: 16px; padding: 4px 10px; margin: 8px 0;
+  box-shadow: var(--shadow);
+}
+.habit-race-timer p { margin: 0; }
+/* 食物两列网格（紧凑）：10 个食物 5 行，结算更靠近首屏 */
+.habit-race-foods { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.habit-race-foods .option { min-height: 60px; font-size: 20px; padding: 8px 6px; }
+/* 结算滚动到视野时，留出吸顶计时行的高度，不盖住星星 */
+[data-testid="habit-race-result"] { scroll-margin-top: 64px; }
+
 .feedback { border-radius: 22px; padding: 18px; margin: 12px 0; font-size: 20px; line-height: 1.8; }
 .correct-box { background: #d3f9d8; border: 1px solid #8ce99a; }
 .wrong-box { background: #fff3bf; border: 1px solid #ffd43b; }
@@ -270,7 +285,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .topnav-links { display: flex; flex-wrap: wrap; gap: 2px; flex: 1; min-width: 0; }
 .topnav-links button {
   border: 0; background: transparent; font-size: 15px; font-weight: 700;
-  padding: 6px 8px; min-height: 36px; color: var(--text); white-space: nowrap;
+  padding: 8px 8px; min-height: 44px; color: var(--text); white-space: nowrap;
 }
 .topnav-links button:hover { background: #e7f5ff; border-radius: 10px; }
 .topnav-stats { font-size: 14px; color: var(--muted); font-weight: 700; white-space: nowrap; }
