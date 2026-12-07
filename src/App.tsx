@@ -1130,7 +1130,11 @@ export default function App() {
       return
     }
     const step = item.steps[item.kind === 'plate' ? habitStep : 0]
-    habitSpeak([item.scenario, step.question])
+    habitSpeak(
+      item.kind === 'match'
+        ? [item.scenario, step.question, HABIT_COPY['habit-match-how']]
+        : [item.scenario, step.question],
+    )
   }
   // choice / plate 共用：答对前进（plate 未到最后一步只进下一步），答错给提示重选，不罚。
   function habitPickChoice(i: number) {
@@ -1180,6 +1184,10 @@ export default function App() {
     if (!item || habitSolved || item.kind !== 'match') return
     const step = item.steps[0]
     if (habitMatched.includes(displayIdx)) return
+    if (displayIdx === habitMatchSelected) {
+      setHabitMatchSelected(null)
+      return
+    }
     if (habitMatchSelected === null) {
       setHabitMatchSelected(displayIdx)
       return
@@ -1252,7 +1260,11 @@ export default function App() {
     const item = habitCurrentItem()
     if (!item || !item.race || raceRunning || raceDone) return
     setRaceRunning(true)
-    habitSpeak([item.scenario, item.steps[0].question])
+    habitSpeak(
+      item.kind === 'match'
+        ? [item.scenario, item.steps[0].question, HABIT_COPY['habit-match-how']]
+        : [item.scenario, item.steps[0].question],
+    )
   }
   // race 点食物：先显示“嚼一嚼 😋”瞬间（只显示、不朗读），再消失计分。
   function raceClickFood(food: string) {
@@ -2582,6 +2594,11 @@ export default function App() {
           <p className="quiz-story">{hItem.scenario}</p>
           <HabitVisual visual={hItem.visual} />
           <p className="quiz-question">{hStep.question}</p>
+          {hItem.kind === 'match' && (
+            <p className="muted" data-testid="habit-match-how">
+              {HABIT_COPY['habit-match-how']}
+            </p>
+          )}
 
           {(hItem.kind === 'choice' || hItem.kind === 'plate') && (
             <>
@@ -2617,7 +2634,7 @@ export default function App() {
                 const selected = habitMatchSelected === displayIdx
                 let cls = 'option'
                 if (matched) cls += ' correct'
-                else if (selected) cls += ' dim'
+                else if (selected) cls += ' sel'
                 return (
                   <button
                     key={displayIdx}

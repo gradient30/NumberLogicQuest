@@ -205,6 +205,27 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
       }, optionText)
       await sleep(120)
     }
+    // 玩法说明可见、选中态为 sel、点已选卡取消选中（不判错）
+    assert((await page.locator('[data-testid="habit-match-how"]').count()) === 1, '配对题应显示玩法说明')
+    assert(
+      (await page.locator('[data-testid="habit-match-how"]').innerText()).includes(HABIT_COPY['habit-match-how']),
+      '玩法说明文字应与清单一致',
+    )
+    await clickMatchCard(step.options[pairs[0][0]])
+    const selCls = await page.evaluate((t) => {
+      const b = [...document.querySelectorAll('[data-testid="habit-match-card"]')].find(
+        (x) => x.textContent.trim().replace(/^✅ /, '') === t,
+      )
+      return b ? b.className : ''
+    }, step.options[pairs[0][0]])
+    assert(selCls.includes('sel'), `选中卡 class 应含 sel，实际：${selCls}`)
+    assert(!selCls.includes('dim'), `选中卡 class 不应含 dim，实际：${selCls}`)
+    await clickMatchCard(step.options[pairs[0][0]])
+    assert(
+      (await page.locator('[data-testid="habit-match-card"].sel').count()) === 0,
+      '再点已选中的卡应取消选中',
+    )
+    assert((await page.locator('[data-testid="habit-hint"]').count()) === 0, '取消选中不应判错出提示')
     for (const [a, b] of pairs) {
       await clickMatchCard(step.options[a])
       await clickMatchCard(step.options[b])

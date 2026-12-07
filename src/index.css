@@ -176,6 +176,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .option.correct { background: #d3f9d8; border-color: var(--green); color: #087f5b; }
 .option.wrong { background: #ffe3e3; border-color: var(--red); color: #c92a2a; }
 .option.dim { opacity: 0.5; }
+.option.sel { border-color: var(--blue); background: #e7f5ff; }
 
 /* ---- 生活习惯小岛：吃饭小比赛 ---- */
 /* 计时行吸顶：进行中“还剩 X 秒 / 吃了 N 个”不滚出视野 */
