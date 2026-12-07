@@ -145,6 +145,75 @@ async function waitSpokenCount(page, n, timeout = 8000) {
 async function waitSpokenIncludes(page, text, timeout = 15000) {
   await page.waitForFunction((t) => (window.__spoken ?? []).some((s) => s.text === t), text, { timeout })
 }
+async function spokenCount(page) {
+  return page.evaluate(() => (window.__spoken ?? []).length)
+}
+// “选择了X”朗读：与 App.tsx habitPickMatch 同口径（去 emoji 前缀再读文字）
+function stripEmojiText(s) {
+  return s
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+const pickedText = (opt) => `选择了${stripEmojiText(opt)}`
+/** 断言 __spoken 里存在一段连续的朗读序列（判定序列单次 habitSpeak 调用） */
+async function assertSpokenSequence(page, seq) {
+  const found = await page.evaluate((s) => {
+    const all = (window.__spoken ?? []).map((x) => x.text)
+    for (let i = 0; i + s.length <= all.length; i++) {
+      if (s.every((t, j) => all[i + j] === t)) return true
+    }
+    return false
+  }, seq)
+  assert(
+    found,
+    `朗读序列应连续出现 ${JSON.stringify(seq)}，实际最近 8 段：${JSON.stringify((await spokenTexts(page)).slice(-8))}`,
+  )
+}
+/** 绿线端点应对齐左卡右缘中点 / 右卡左缘中点（连线按卡片 rect 重算） */
+async function assertMatchLineEndpoints(page) {
+  const bad = await page.evaluate(() => {
+    const wrap = document.querySelector('.habit-match-wrap')
+    const wr = wrap.getBoundingClientRect()
+    const cards = [...document.querySelectorAll('[data-testid="habit-match-card"]')].map((el) => {
+      const r = el.getBoundingClientRect()
+      return {
+        side: el.getAttribute('data-side'),
+        right: r.right - wr.left,
+        left: r.left - wr.left,
+        cy: r.top + r.height / 2 - wr.top,
+      }
+    })
+    const lefts = cards.filter((c) => c.side === 'left')
+    const rights = cards.filter((c) => c.side === 'right')
+    const errs = []
+    document.querySelectorAll('[data-testid="habit-match-line-ok"] line').forEach((ln) => {
+      const x1 = Number(ln.getAttribute('x1'))
+      const y1 = Number(ln.getAttribute('y1'))
+      const x2 = Number(ln.getAttribute('x2'))
+      const y2 = Number(ln.getAttribute('y2'))
+      if (!lefts.some((c) => Math.abs(c.right - x1) < 1 && Math.abs(c.cy - y1) < 1)) {
+        errs.push(`绿线起点 (${x1},${y1}) 未对齐任一左卡右缘中点`)
+      }
+      if (!rights.some((c) => Math.abs(c.left - x2) < 1 && Math.abs(c.cy - y2) < 1)) {
+        errs.push(`绿线终点 (${x2},${y2}) 未对齐任一右卡左缘中点`)
+      }
+    })
+    return errs
+  })
+  assert(bad.length === 0, bad.join('; '))
+}
+/** 配对区不超宽（max-width 540px）且居中 */
+async function assertMatchWrapSize(page) {
+  const r = await page.evaluate(() => {
+    const w = document.querySelector('.habit-match-wrap')
+    const wr = w.getBoundingClientRect()
+    const pr = w.parentElement.getBoundingClientRect()
+    return { width: wr.width, leftGap: wr.left - pr.left, rightGap: pr.right - wr.right }
+  })
+  assert(r.width <= 541, `配对区宽度应 ≤540px，实际 ${r.width}`)
+  assert(Math.abs(r.leftGap - r.rightGap) < 2, `配对区应居中，左空 ${r.leftGap} 右空 ${r.rightGap}`)
+}
 /** 在习惯做题页内按精确文本点一个 .option（choice/plate 共用） */
 async function clickHabitOptionText(page, text) {
   await page.evaluate((t) => {
@@ -245,8 +314,18 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
       (await page.locator('[data-testid="habit-match-how"]').innerText()).trim() === HABIT_COPY['habit-match-how'],
       '玩法说明文字应与清单逐字一致',
     )
+    // 配对区不超宽且居中（第 1 点：max-width 540px + margin auto）
+    await assertMatchWrapSize(page)
     // 选中/取消/切换：点左卡选中，再点同一张取消（不判错），点同列另一张只选中后一张
+    // 点选即读“选择了X”：首段朗读就是“选择了{去 emoji 的选项文字}”
+    let n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[0][0]])
+    await waitSpokenCount(page, n + 1)
+    let spoken = await spokenTexts(page)
+    assert(
+      spoken[spoken.length - 1] === pickedText(step.options[pairs[0][0]]),
+      `首次点选首段应读「${pickedText(step.options[pairs[0][0]])}」，实际末段：${spoken[spoken.length - 1]}`,
+    )
     const selCls = await page.evaluate((t) => {
       const b = [...document.querySelectorAll('[data-testid="habit-match-card"]')].find(
         (x) => x.textContent.trim().replace(/^✅ /, '') === t,
@@ -255,14 +334,33 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
     }, step.options[pairs[0][0]])
     assert(selCls.includes('sel'), `选中卡 class 应含 sel，实际：${selCls}`)
     assert(!selCls.includes('dim'), `选中卡 class 不应含 dim，实际：${selCls}`)
+    // 再点已选中的卡取消选中：不新增朗读
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[0][0]])
+    await sleep(400)
+    assert((await spokenCount(page)) === n, `取消选中不应新增朗读，点前 ${n} 段、点后 ${await spokenCount(page)} 段`)
     assert(
       (await page.locator('[data-testid="habit-match-card"].sel').count()) === 0,
       '再点已选中的卡应取消选中',
     )
     assert((await page.locator('[data-testid="habit-hint"]').count()) === 0, '取消选中不应判错出提示')
+    // 再点选中、同列切换：各读一次“选择了X”
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[0][0]])
+    await waitSpokenCount(page, n + 1)
+    spoken = await spokenTexts(page)
+    assert(
+      spoken[spoken.length - 1] === pickedText(step.options[pairs[0][0]]),
+      `再次点选首段应读「${pickedText(step.options[pairs[0][0]])}」，实际末段：${spoken[spoken.length - 1]}`,
+    )
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[1][0]])
+    await waitSpokenCount(page, n + 1)
+    spoken = await spokenTexts(page)
+    assert(
+      spoken[spoken.length - 1] === pickedText(step.options[pairs[1][0]]),
+      `同列切换首段应读「${pickedText(step.options[pairs[1][0]])}」，实际末段：${spoken[spoken.length - 1]}`,
+    )
     const selCards = await page.evaluate(() =>
       [...document.querySelectorAll('[data-testid="habit-match-card"].sel')].map((x) => x.textContent.trim()),
     )
@@ -271,9 +369,19 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
       `点同列另一张应只选中后一张，实际选中：${JSON.stringify(selCards)}`,
     )
     // 红 X 线（须在配对完成前做，否则错配的右卡已被禁用点不到）：点左再点错的右 →
-    // 红线组 + X 出现、hint 出现、两卡未 matched；约 1.4s 后红线消失、.sel 数量 0
+    // 红线组 + X 出现、hint 出现、两卡未 matched；约 1.4s 后红线消失、.sel 数量 0。
+    // 判定序列单次调用：["选择了Y", habit-wrong, hint]
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[0][0]])
+    await waitSpokenCount(page, n + 1)
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[1][1]])
+    await waitSpokenCount(page, n + 3)
+    await assertSpokenSequence(page, [
+      pickedText(step.options[pairs[1][1]]),
+      HABIT_COPY['habit-wrong'],
+      step.hint,
+    ])
     await page.waitForFunction(
       () =>
         document.querySelectorAll('[data-testid="habit-match-line-bad"]').length === 1 &&
@@ -296,9 +404,18 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
       (await page.locator('[data-testid="habit-match-card"].sel').count()) === 0,
       '红线消失后应无选中卡',
     )
-    // 错后重选不罚：点正确配对 → 绿线 1 条，两卡 matched
+    // 错后重选不罚：点正确配对 → 绿线 1 条，两卡 matched；判定序列 ["选择了Y", habit-correct, explain]
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[0][0]])
+    await waitSpokenCount(page, n + 1)
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[0][1]])
+    await waitSpokenCount(page, n + 3)
+    await assertSpokenSequence(page, [
+      pickedText(step.options[pairs[0][1]]),
+      HABIT_COPY['habit-correct'],
+      step.explain,
+    ])
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="habit-match-line-ok"]').length === 1,
       null,
@@ -306,9 +423,19 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
     )
     const matched1 = await matchedCards()
     assert(matched1.length === 2, `第 1 对配对后应有 2 张卡 matched，实际：${JSON.stringify(matched1)}`)
+    await assertMatchLineEndpoints(page)
     // 先点右：点右卡再点左卡正确配对 → 绿线 2 条，四卡 matched
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[1][1]])
+    await waitSpokenCount(page, n + 1)
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[1][0]])
+    await waitSpokenCount(page, n + 3)
+    await assertSpokenSequence(page, [
+      pickedText(step.options[pairs[1][0]]),
+      HABIT_COPY['habit-correct'],
+      step.explain,
+    ])
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="habit-match-line-ok"]').length === 2,
       null,
@@ -316,9 +443,19 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
     )
     const matched2 = await matchedCards()
     assert(matched2.length === 4, `先点右配对后应有 4 张卡 matched，实际：${JSON.stringify(matched2)}`)
+    await assertMatchLineEndpoints(page)
     // 第 3 对配完出讲解
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[2][0]])
+    await waitSpokenCount(page, n + 1)
+    n = await spokenCount(page)
     await clickMatchCard(step.options[pairs[2][1]])
+    await waitSpokenCount(page, n + 3)
+    await assertSpokenSequence(page, [
+      pickedText(step.options[pairs[2][1]]),
+      HABIT_COPY['habit-correct'],
+      step.explain,
+    ])
     await page.waitForSelector('[data-testid="habit-feedback"]', { timeout: 5000 })
     const fb = await page.locator('[data-testid="habit-feedback"]').innerText()
     assert(fb.includes(step.explain), `配对完成反馈应含讲解，实际：${fb}`)
@@ -437,6 +574,29 @@ async function main() {
   for (const k of ['choice', 'match', 'plate', 'sort', 'race']) {
     assert(kinds.has(k), `题库应含 ${k} 玩法`)
   }
+  // 第 2 点：三道配对题右列 options[3..5] 带 emoji 前缀（与左列“emoji + 文字”一致）；
+  // answer 索引不动；同一答案两题同一 emoji（“眼睛亮亮的”两处都是 👀）。
+  const MATCH_RIGHT_EMOJI = {
+    'H1-01': ['💪 长高长力气', '🦷 骨头牙齿结实', '👀 眼睛亮亮的'],
+    'H1-02': ['👀 眼睛亮亮的', '🛡️ 少生病', '😌 肚子舒服'],
+    'H2-10': ['🙏 说对不起', '🙋 先问一问', '🚶 轻轻绕过去'],
+  }
+  for (const [id, expected] of Object.entries(MATCH_RIGHT_EMOJI)) {
+    const step = ITEM[id].steps[0]
+    assert(
+      JSON.stringify(step.options.slice(3)) === JSON.stringify(expected),
+      `${id} 右列选项应为 ${JSON.stringify(expected)}，实际 ${JSON.stringify(step.options.slice(3))}`,
+    )
+  }
+  assert(
+    ITEM['H1-01'].steps[0].options[5] === ITEM['H1-02'].steps[0].options[3],
+    '“眼睛亮亮的”在 H1-01 与 H1-02 里应为同一 emoji 文本',
+  )
+  // 观察项：H2-10 左列 options[0..2] 本来就没有 emoji，本次只改右列，左列保持不对称。
+  assert(
+    ITEM['H2-10'].steps[0].options.slice(0, 3).every((o) => !/^[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}]/u.test(o)),
+    'H2-10 左列应无 emoji 前缀（观察项：左列不对称）',
+  )
 
   const server = await serve()
   const port = server.address().port
@@ -781,14 +941,18 @@ async function main() {
   // ⑧ 全部文本均可走 speakSegments（mock 下每段都有播放请求，且只来自 COPY/题目字段）
   await check('全部朗读文本走 speakSegments、只来自 COPY/题目字段', async () => {
     // 允许朗读的文本集合：COPY 全部 + 每题 scenario/question/options/hint/explain，
-    // 以及“情景 + 问题”的拼接（听一听一次读两段的调用形式是单条 utterance）。
+    // 以及“情景 + 问题”的拼接（听一听一次读两段的调用形式是单条 utterance），
+    // 以及配对题点选的“选择了X”（X 为去 emoji 前缀的选项文字；同一文本只一份）。
     const allowed = new Set(Object.values(HABIT_COPY))
     for (const item of HABIT_ITEMS) {
       allowed.add(item.scenario)
       for (const step of item.steps) {
         allowed.add(step.question)
         allowed.add(`${item.scenario} ${step.question}`)
-        step.options.forEach((o) => allowed.add(o))
+        step.options.forEach((o) => {
+          allowed.add(o)
+          if (item.kind === 'match') allowed.add(pickedText(o))
+        })
         allowed.add(step.hint)
         allowed.add(step.explain)
       }

@@ -179,7 +179,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .option.sel { border-color: var(--blue); background: #e7f5ff; }
 
 /* ---- 生活习惯小岛：配对连线（左右两列 + 绝对定位连线层） ---- */
-.habit-match-wrap { position: relative; }
+.habit-match-wrap { position: relative; max-width: 540px; margin: 0 auto; }
 .habit-match-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 26px; margin: 18px 0 10px; }
 .habit-match-col { display: grid; gap: 10px; align-content: start; }
 .habit-match-col .option { margin: 0; }
@@ -210,40 +210,38 @@ button:disabled { opacity: 0.55; cursor: default; }
 .hint-btn { width: 100%; background: #fff7e6; border-color: #ffe1a8; color: #7a5b00; margin-top: 8px; font-size: 20px; min-height: 68px; font-weight: 700; }
 .hint-box { background: #fff7e6; border: 1px solid #ffe1a8; border-radius: 20px; padding: 14px; font-size: 18px; line-height: 1.8; margin-top: 8px; color: #7a5b00; }
 
-/* ---- 数分合分解图（练功房）：整体大圆在上、两条连线、两部分圆在下，3 步彩色卡片 ---- */
-/* 图示文字是讲解的重复呈现，不另加语音；390px 下步骤纵向排、不溢出 */
+/* ---- 数分合分解图（练功房）：单张连通树 ---- */
+/* 一张 SVG、三层节点：顶行被拆的数 → 分叉线（注“拆成”）→ 两个部分圆 → 与题干 */
+/* 另一数汇合（线上标 +/−）→ 结果圆 → 再与另一部分汇合 → 最终结果圆。算式由 */
+/* 节点圆＋线上运算符表达，不另写算式行。图示文字是讲解的重复呈现，不另加语音； */
+/* 390px 下整图等比缩放、不溢出 */
 .bond-diagram { margin: 14px 0 4px; text-align: center; min-width: 0; }
 .bond-label { font-size: 18px; font-weight: 800; color: var(--muted); margin-bottom: 10px; }
-.bond-steps { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.bond-step {
-  background: #f8fbff; border: 2px solid var(--line); border-radius: 20px;
-  padding: 12px 10px 14px; min-width: 0;
-}
-.bond-step-head { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 4px; }
-.bond-step-num {
-  width: 34px; height: 34px; border-radius: 50%; color: #fff;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 20px; font-weight: 800; flex-shrink: 0;
-}
-.bond-step-title { font-size: 20px; font-weight: 800; }
-.bond-tree { width: 100%; max-width: 240px; height: auto; display: block; margin: 0 auto; }
+.bond-tree-svg { width: 100%; max-width: 360px; height: auto; display: block; margin: 0 auto; }
 .bond-tree-num { text-anchor: middle; dominant-baseline: central; font-weight: 800; font-family: inherit; }
 .bond-tree-whole { font-size: 30px; fill: #ffffff; }
 .bond-tree-part { font-size: 28px; }
-.bond-eq {
-  display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;
-  font-size: 34px; font-weight: 800; line-height: 1.25;
+.bond-tree-op {
+  text-anchor: middle; dominant-baseline: central; font-size: 22px; font-weight: 800;
+  paint-order: stroke; stroke: #ffffff; stroke-width: 5px; stroke-linejoin: round;
 }
-.bond-eq .bond-op { color: var(--muted); }
-.bond-result { font-size: 28px; font-weight: 800; line-height: 1.4; overflow-wrap: anywhere; }
-/* 组卡片里的示范图：卡片窄，字相应收小，仍纵向排 */
+.bond-tree-split {
+  text-anchor: middle; dominant-baseline: central; font-size: 16px; font-weight: 800; fill: #495057;
+  paint-order: stroke; stroke: #ffffff; stroke-width: 5px; stroke-linejoin: round;
+}
+.bond-tree-note {
+  text-anchor: middle; font-size: 16px; font-weight: 700; fill: #868e96;
+  paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round;
+}
+.bond-tree-answer {
+  text-anchor: middle; font-size: 16px; font-weight: 800;
+  paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round;
+}
+.bond-tree-star { text-anchor: middle; dominant-baseline: central; font-size: 14px; font-weight: 800; fill: #7a5b00; }
+/* 组卡片里的示范图：卡片窄，图相应收小 */
 .module-card .bond-diagram { margin: 12px 0 0; }
 .module-card .bond-label { font-size: 16px; margin-bottom: 8px; }
-.module-card .bond-step { padding: 10px 8px 12px; }
-.module-card .bond-step-title { font-size: 18px; }
-.module-card .bond-eq { font-size: 26px; }
-.module-card .bond-result { font-size: 22px; }
-.module-card .bond-tree { max-width: 200px; }
+.module-card .bond-tree-svg { max-width: 300px; }
 
 @keyframes pop {
   0% { transform: scale(0.85); opacity: 0; }
@@ -362,13 +360,8 @@ button:focus-visible {
   .quiz-question { font-size: 30px; }
   .quiz-side { position: sticky; top: 76px; }
   .quiz-side .options { margin-top: 0; }
-  /* 反馈区分解图：宽屏 3 步横向排，字收小不挤 */
-  .quiz-card .bond-steps { flex-direction: row; }
-  .quiz-card .bond-step { flex: 1; padding: 10px 6px 12px; }
-  .quiz-card .bond-step-title { font-size: 18px; }
-  .quiz-card .bond-eq { font-size: 24px; gap: 3px; }
-  .quiz-card .bond-result { font-size: 20px; }
-  .quiz-card .bond-tree { max-width: 180px; }
+  /* 反馈区分解图：宽屏单张树等比放大，不再三列 */
+  .quiz-card .bond-tree-svg { max-width: 400px; }
   .visual-item { font-size: 56px; }
   .num-card { min-width: 76px; min-height: 76px; font-size: 40px; }
   .visual-grid td { width: 84px; height: 84px; font-size: 38px; }

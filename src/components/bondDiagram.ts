@@ -9,7 +9,8 @@
 // 推导失败一律返回 null，不抛错；tryDeriveBondDiagram 额外返回失败原因，供检查脚本列出。
 import type { Question } from '../data/types'
 
-export interface BondTree {
+/** 第 ① 步的拆法小树（旧三步卡片里的分合树；新渲染只用 tree，不再画它） */
+export interface BondSplitTree {
   whole: number
   left: number
   right: number
@@ -28,7 +29,7 @@ export interface BondStep {
   kind: 'split' | 'equation' | 'result'
   /** 步骤卡片标题，如“拆 9”“凑成 10”“合起来”“答案” */
   title: string
-  tree?: BondTree
+  tree?: BondSplitTree
   equation?: BondEquation
   /** 答案收尾文案，如“答案是 9”“4 和 6 正好凑成 10” */
   resultText?: string
@@ -38,6 +39,154 @@ export interface BondDiagramData {
   questionId: string
   group: number
   steps: [BondStep, BondStep, BondStep]
+  /** 单张连通树（方案 B）：由已验算数字派生，不引入新数字 */
+  tree: BondTree
+}
+
+// ---------- 数分合树（单张连通树） ----------
+// 一张 SVG、三层节点：顶行被拆的数 B（实心圆）→ 分叉线（注“拆成”）→ 两个
+// 部分圆 C、D → 其中一部分与题干另一数 A 汇合（线上标 +/−）→ 结果圆 T → 再与
+// 另一部分汇合 → 最终结果圆 S。算式由节点圆＋线上运算符表达，不再另写算式行。
+// 形状：
+// - full：B,C,D,A,T,S 六节点（凑十/破十/两位数进位退位/为破十拆/L4/L10）；
+// - join：B,C,D,A,T 五节点，无末步汇合（第 2 组为凑十拆，答案在右部分圆）；
+// - diamond：B,C,D,T 四节点，顶底同数（第 1 组补数对，1＋9＝10 的菱形）；
+// - split：仅 B,C,D 拆法树（第 2 组 plain 拆数、L2A/L3S/L7；答案在拆出的
+//   部分里、或在顶圆、或不在树上——L7 混合拆的答案不是树上节点）。
+// 任一算术对不上就返回错误，推导整体返回 null（调用处不渲染、不画错图）。
+export type BondTreeNodeId = 'B' | 'C' | 'D' | 'A' | 'T' | 'S'
+export type BondTreeNodeRole = 'split' | 'part' | 'other' | 'join' | 'result'
+export type BondTreeNote = '凑成 10' | '凑成整十' | '破十' | '合起来'
+export interface BondTreeNode {
+  id: BondTreeNodeId
+  value: number
+  role: BondTreeNodeRole
+  /** 该节点就是本题答案（可多个：第 1 组辨析题的两个部分圆） */
+  answer?: boolean
+  /** 节点旁小注：T 旁“凑成 10 / 凑成整十 / 破十”、末步非答案的 S 旁“合起来” */
+  note?: BondTreeNote
+}
+export interface BondTreeEdge {
+  from: BondTreeNodeId
+  to: BondTreeNodeId
+  label: '拆成' | '+' | '−'
+}
+export type BondTreeShape = 'full' | 'join' | 'diamond' | 'split'
+export interface BondTree {
+  shape: BondTreeShape
+  nodes: BondTreeNode[]
+  edges: BondTreeEdge[]
+}
+
+interface BondTreeSpec {
+  shape: BondTreeShape
+  b: number
+  left: number
+  right: number
+  other?: number
+  op?: '+' | '-'
+  join?: number
+  result?: number
+  /** 与 other 汇合的是哪侧部分圆（full 形）；join 形固定为左侧 */
+  joinSide?: 'left' | 'right'
+  /** 汇合算式的运算顺序：默认 part-first（部分圆 ± other，如 1＋9、10－7）；
+   *  L10 为 other-first（题干另一数 ± 部分圆，如 68－20） */
+  joinOrder?: 'part-first' | 'other-first'
+  /** 末步汇合的运算符：默认 '+'（T＋另一部分＝S）；L10减为 '−'（mid－个位＝S） */
+  finalOp?: '+' | '-'
+  joinNote?: BondTreeNote
+  resultNote?: BondTreeNote
+  /** 答案节点 id（可多个，如辨析题 ['C','D']；答案不在树上时为空，如 L7 混合拆） */
+  answerIds?: BondTreeNodeId[]
+  /** 答案数值（单数题 1 个；数对题 2 个；答案不在树上时不传） */
+  answerValues?: number[]
+}
+
+/** 由已验算数字组装一棵树，并逐项复核算术与答案；对不上返回 { error }。 */
+function buildBondTree(spec: BondTreeSpec): BondTree | { error: string } {
+  const { shape, b, left, right } = spec
+  const nums = [b, left, right, spec.other, spec.join, spec.result].filter((n) => n !== undefined)
+  if (nums.some((n) => !Number.isInteger(n))) return { error: `树节点须为整数：${JSON.stringify(spec)}` }
+  if (left + right !== b) return { error: `拆法不对：${left} 加 ${right} 不等于 ${b}` }
+  const answerIds = spec.answerIds ?? []
+  const answerValues = spec.answerValues ?? []
+  const nodes: BondTreeNode[] = [
+    { id: 'B', value: b, role: 'split', answer: answerIds.includes('B') || undefined },
+    { id: 'C', value: left, role: 'part', answer: answerIds.includes('C') || undefined },
+    { id: 'D', value: right, role: 'part', answer: answerIds.includes('D') || undefined },
+  ]
+  const edges: BondTreeEdge[] = [
+    { from: 'B', to: 'C', label: '拆成' },
+    { from: 'B', to: 'D', label: '拆成' },
+  ]
+  if (shape === 'diamond') {
+    if (spec.join === undefined) return { error: '菱形须有汇合结果 T' }
+    if (spec.join !== b) return { error: `菱形底圆应为 ${b}，实际 ${spec.join}` }
+    nodes.push({ id: 'T', value: spec.join, role: 'join', note: spec.joinNote, answer: answerIds.includes('T') || undefined })
+    edges.push({ from: 'C', to: 'T', label: '+' }, { from: 'D', to: 'T', label: '+' })
+  } else if (shape === 'join' || shape === 'full') {
+    if (spec.other === undefined || spec.op === undefined || spec.join === undefined) {
+      return { error: `${shape} 形须有 other/op/join` }
+    }
+    const joinSide = spec.joinSide ?? 'left'
+    const jVal = joinSide === 'left' ? left : right
+    const rVal = joinSide === 'left' ? right : left
+    const jId: BondTreeNodeId = joinSide === 'left' ? 'C' : 'D'
+    const rId: BondTreeNodeId = joinSide === 'left' ? 'D' : 'C'
+    const joinOrder = spec.joinOrder ?? 'part-first'
+    const first = joinOrder === 'part-first' ? jVal : spec.other
+    const second = joinOrder === 'part-first' ? spec.other : jVal
+    const got = spec.op === '+' ? first + second : first - second
+    if (got !== spec.join) return { error: `${first} ${spec.op} ${second} 等于 ${got}，不是 ${spec.join}` }
+    const opLabel = (spec.op === '-' ? '−' : '+') as BondTreeEdge['label']
+    nodes.push(
+      { id: 'A', value: spec.other, role: 'other' },
+      { id: 'T', value: spec.join, role: 'join', note: spec.joinNote, answer: answerIds.includes('T') || undefined },
+    )
+    edges.push({ from: 'A', to: 'T', label: opLabel }, { from: jId, to: 'T', label: opLabel })
+    if (shape === 'full') {
+      if (spec.result === undefined) return { error: 'full 形须有末步结果 S' }
+      const finalOp = spec.finalOp ?? '+'
+      const finalGot = finalOp === '+' ? spec.join + rVal : spec.join - rVal
+      if (finalGot !== spec.result) return { error: `${spec.join} ${finalOp} ${rVal} 等于 ${finalGot}，不是 ${spec.result}` }
+      const finalLabel = (finalOp === '-' ? '−' : '+') as BondTreeEdge['label']
+      nodes.push({ id: 'S', value: spec.result, role: 'result', note: spec.resultNote, answer: answerIds.includes('S') || undefined })
+      edges.push({ from: 'T', to: 'S', label: finalLabel }, { from: rId, to: 'S', label: finalLabel })
+    }
+  }
+  // 答案核对：每个答案节点的值须是本题答案值；每个答案值须恰好对应一个答案节点。
+  // 答案不在树上（answerIds 为空，如 L7 混合拆）时不核对。
+  if (answerIds.length > 0) {
+    const flagged = nodes.filter((n) => n.answer)
+    for (const n of flagged) {
+      if (!answerValues.includes(n.value)) return { error: `答案节点 ${n.id}=${n.value} 不在答案值 ${JSON.stringify(answerValues)} 里` }
+    }
+    for (const v of answerValues) {
+      if (!flagged.some((n) => n.value === v)) return { error: `答案值 ${v} 在树上没有对应的答案节点` }
+    }
+  }
+  // 单张连通：从 B 出发沿边（无向）可达全部节点。A 是题干另一数、只有出边，
+  // 不能按“入边数”判连通，须用无向可达判。
+  {
+    const adj = new Map<BondTreeNodeId, BondTreeNodeId[]>()
+    for (const e of edges) {
+      adj.set(e.from, [...(adj.get(e.from) ?? []), e.to])
+      adj.set(e.to, [...(adj.get(e.to) ?? []), e.from])
+    }
+    const seen = new Set<BondTreeNodeId>(['B'])
+    const stack: BondTreeNodeId[] = ['B']
+    while (stack.length > 0) {
+      const cur = stack.pop()!
+      for (const n of adj.get(cur) ?? []) {
+        if (!seen.has(n)) {
+          seen.add(n)
+          stack.push(n)
+        }
+      }
+    }
+    if (seen.size !== nodes.length) return { error: `树不连通：可达 ${[...seen]}，节点 ${nodes.map((n) => n.id)}` }
+  }
+  return { shape, nodes, edges }
 }
 
 export type BondDeriveResult = { data: BondDiagramData } | { error: string }
@@ -90,6 +239,9 @@ function deriveGroup1Single(q: Question, group: number): BondDeriveResult {
   const vis = visualNumbers(q)
   if (!vis || !sameNums(vis, [n, 10])) return { error: `数字卡片应为 [${n}, 10]，实际 ${JSON.stringify(q.visual)}` }
   if (!sameNums(storyNumbers(q), [n, 10])) return { error: `story 数字应为 [${n}, 10]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  // 菱形：10 拆成 n 和 ans，再合回 10；答案是右下部分圆 ans，底圆 10 不是答案。
+  const tree1 = buildBondTree({ shape: 'diamond', b: 10, left: n, right: ans, join: 10, joinNote: '凑成 10', answerIds: ['D'], answerValues: [ans] })
+  if ('error' in tree1) return { error: tree1.error }
   return {
     data: {
       questionId: q.id,
@@ -99,6 +251,7 @@ function deriveGroup1Single(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '凑成 10', equation: { a: n, op: '+', b: ans, result: 10 } },
         { no: 3, kind: 'result', title: '答案', resultText: `答案是 ${ans}` },
       ],
+      tree: tree1,
     },
   }
 }
@@ -114,6 +267,9 @@ function deriveGroup1Pair(q: Question, group: number): BondDeriveResult {
     return { error: `正确数对应为“${a} 和 ${b}”，实际选项为 ${q.options[q.answer]}` }
   }
   if (!sameNums(storyNumbers(q), [10])) return { error: `story 数字应为 [10]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  // 菱形：10 拆成 a 和 b，再合回 10；答案是“数对”本身，两个部分圆各标 ★。
+  const tree1p = buildBondTree({ shape: 'diamond', b: 10, left: a, right: b, join: 10, joinNote: '凑成 10', answerIds: ['C', 'D'], answerValues: [a, b] })
+  if ('error' in tree1p) return { error: tree1p.error }
   return {
     data: {
       questionId: q.id,
@@ -123,6 +279,7 @@ function deriveGroup1Pair(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '凑成 10', equation: { a, op: '+', b, result: 10 } },
         { no: 3, kind: 'result', title: '答案', resultText: `${a} 和 ${b} 正好凑成 10` },
       ],
+      tree: tree1p,
     },
   }
 }
@@ -139,6 +296,9 @@ function deriveGroup2Plain(q: Question, group: number): BondDeriveResult {
   const vis = visualNumbers(q)
   if (!vis || !sameNums(vis, [w, k])) return { error: `数字卡片应为 [${w}, ${k}]，实际 ${JSON.stringify(q.visual)}` }
   if (!sameNums(storyNumbers(q), [w, k])) return { error: `story 数字应为 [${w}, ${k}]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  // 仅拆法树：w 拆成 k 和 a，减法就是拆法倒读；答案是右下部分圆 a。
+  const tree2 = buildBondTree({ shape: 'split', b: w, left: k, right: a, answerIds: ['D'], answerValues: [a] })
+  if ('error' in tree2) return { error: tree2.error }
   return {
     data: {
       questionId: q.id,
@@ -148,6 +308,7 @@ function deriveGroup2Plain(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '算一算', equation: { a: w, op: '-', b: k, result: a } },
         { no: 3, kind: 'result', title: '答案', resultText: `答案是 ${a}` },
       ],
+      tree: tree2,
     },
   }
 }
@@ -168,6 +329,9 @@ function deriveGroup2MakeTen(q: Question, group: number): BondDeriveResult {
   if (!vis || !sameNums(vis, [w, c])) return { error: `数字卡片应为 [${w}, ${c}]，实际 ${JSON.stringify(q.visual)}` }
   // story 是“算 o 加 w。”，如“阿宝算 8 加 6。”
   if (!sameNums(storyNumbers(q), [o, w])) return { error: `story 数字应为 [${o}, ${w}]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  // 拆＋一次汇合（无末步）：w 拆成 c 和 a，c 与题干另一数 o 凑成 10；答案是右下部分圆 a。
+  const tree2m = buildBondTree({ shape: 'join', b: w, left: c, right: a, other: o, op: '+', join: 10, joinNote: '凑成 10', answerIds: ['D'], answerValues: [a] })
+  if ('error' in tree2m) return { error: tree2m.error }
   return {
     data: {
       questionId: q.id,
@@ -177,6 +341,7 @@ function deriveGroup2MakeTen(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '凑成 10', equation: { a: c, op: '+', b: o, result: 10 } },
         { no: 3, kind: 'result', title: '答案', resultText: `答案是 ${a}` },
       ],
+      tree: tree2m,
     },
   }
 }
@@ -203,6 +368,10 @@ function deriveGroup2BreakTen(q: Question, group: number): BondDeriveResult {
   if (!vis || !sameNums(vis, [w, 10])) return { error: `数字卡片应为 [${w}, 10]，实际 ${JSON.stringify(q.visual)}` }
   // story 是“算 w 减 b。”，如“乐乐算 13 减 7。”
   if (!sameNums(storyNumbers(q), [w, b])) return { error: `story 数字应为 [${w}, ${b}]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  // 陷阱：答案是拆出的 d（右下部分圆），不是破十得数 e（T），更不是末步 r（S）；
+  // Q24 的 d=5、e=2、r=7 各不相同，★ 只能标在 D 上；S 只注“合起来”。
+  const tree2b = buildBondTree({ shape: 'full', b: w, left: 10, right: d, other: b, op: '-', join: e, result: r, joinSide: 'left', joinNote: '破十', resultNote: '合起来', answerIds: ['D'], answerValues: [d] })
+  if ('error' in tree2b) return { error: tree2b.error }
   return {
     data: {
       questionId: q.id,
@@ -212,6 +381,7 @@ function deriveGroup2BreakTen(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '破十', equation: { a: 10, op: '-', b, result: e } },
         { no: 3, kind: 'equation', title: '合起来', equation: { a: e, op: '+', b: d, result: r } },
       ],
+      tree: tree2b,
     },
   }
 }
@@ -236,6 +406,8 @@ function deriveGroup3(q: Question, group: number): BondDeriveResult {
   const vis = visualNumbers(q)
   if (!vis || !sameNums(vis, [a, b])) return { error: `数字卡片应为 [${a}, ${b}]，实际 ${JSON.stringify(q.visual)}` }
   if (!sameNums(storyNumbers(q), [a, b])) return { error: `story 数字应为 [${a}, ${b}]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  const tree3 = buildBondTree({ shape: 'full', b, left: c, right: d, other: a, op: '+', join: 10, result: s, joinSide: 'left', joinNote: '凑成 10', answerIds: ['S'], answerValues: [s] })
+  if ('error' in tree3) return { error: tree3.error }
   return {
     data: {
       questionId: q.id,
@@ -245,6 +417,7 @@ function deriveGroup3(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '凑成 10', equation: { a, op: '+', b: c, result: 10 } },
         { no: 3, kind: 'equation', title: '合起来', equation: { a: 10, op: '+', b: d, result: s } },
       ],
+      tree: tree3,
     },
   }
 }
@@ -268,6 +441,8 @@ function deriveGroup4(q: Question, group: number): BondDeriveResult {
   const vis = visualNumbers(q)
   if (!vis || !sameNums(vis, [a, b])) return { error: `数字卡片应为 [${a}, ${b}]，实际 ${JSON.stringify(q.visual)}` }
   if (!sameNums(storyNumbers(q), [a, b])) return { error: `story 数字应为 [${a}, ${b}]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  const tree4 = buildBondTree({ shape: 'full', b: a, left: 10, right: d, other: b, op: '-', join: e, result: r, joinSide: 'left', joinNote: '破十', answerIds: ['S'], answerValues: [r] })
+  if ('error' in tree4) return { error: tree4.error }
   return {
     data: {
       questionId: q.id,
@@ -277,6 +452,7 @@ function deriveGroup4(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '破十', equation: { a: 10, op: '-', b, result: e } },
         { no: 3, kind: 'equation', title: '合起来', equation: { a: e, op: '+', b: d, result: r } },
       ],
+      tree: tree4,
     },
   }
 }
@@ -302,6 +478,8 @@ function deriveGroup5Add(q: Question, group: number): BondDeriveResult {
   const vis = visualNumbers(q)
   if (!vis || !sameNums(vis, [a, b])) return { error: `数字卡片应为 [${a}, ${b}]，实际 ${JSON.stringify(q.visual)}` }
   if (!sameNums(storyNumbers(q), [a, b])) return { error: `story 数字应为 [${a}, ${b}]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  const tree5a = buildBondTree({ shape: 'full', b, left: c, right: d, other: a, op: '+', join: t, result: s, joinSide: 'left', joinNote: '凑成整十', answerIds: ['S'], answerValues: [s] })
+  if ('error' in tree5a) return { error: tree5a.error }
   return {
     data: {
       questionId: q.id,
@@ -311,6 +489,7 @@ function deriveGroup5Add(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '凑成整十', equation: { a, op: '+', b: c, result: t } },
         { no: 3, kind: 'equation', title: '合起来', equation: { a: t, op: '+', b: d, result: s } },
       ],
+      tree: tree5a,
     },
   }
 }
@@ -337,6 +516,9 @@ function deriveGroup5Sub(q: Question, group: number): BondDeriveResult {
   const vis = visualNumbers(q)
   if (!vis || !sameNums(vis, [a, b])) return { error: `数字卡片应为 [${a}, ${b}]，实际 ${JSON.stringify(q.visual)}` }
   if (!sameNums(storyNumbers(q), [a, b])) return { error: `story 数字应为 [${a}, ${b}]，实际 ${JSON.stringify(storyNumbers(q))}` }
+  // 右侧汇合：拆出的十几（右部分圆）先与 b 汇合破十，整十（左部分圆）最后再合。
+  const tree5s = buildBondTree({ shape: 'full', b: a, left: t, right: mm, other: b, op: '-', join: e, result: r, joinSide: 'right', joinNote: '破十', answerIds: ['S'], answerValues: [r] })
+  if ('error' in tree5s) return { error: tree5s.error }
   return {
     data: {
       questionId: q.id,
@@ -346,6 +528,7 @@ function deriveGroup5Sub(q: Question, group: number): BondDeriveResult {
         { no: 2, kind: 'equation', title: '破十', equation: { a: mm, op: '-', b, result: e } },
         { no: 3, kind: 'equation', title: '合起来', equation: { a: t, op: '+', b: e, result: r } },
       ],
+      tree: tree5s,
     },
   }
 }
@@ -432,25 +615,35 @@ function drillSteps(
   if ('error' in core) return core
   const { a, op, b, c } = core
   const group = 0
-  const mk = (steps: [BondStep, BondStep, BondStep]): { data: BondDiagramData } => ({
-    data: { questionId: q.id, group, steps },
-  })
+  const mk = (steps: [BondStep, BondStep, BondStep], treeSpec: BondTreeSpec): { data: BondDiagramData } | { error: string } => {
+    const tree = buildBondTree(treeSpec)
+    if ('error' in tree) return { error: tree.error }
+    return { data: { questionId: q.id, group, steps, tree } }
+  }
   const resultStep = (n: 1 | 2 | 3): BondStep => ({ no: n, kind: 'result', title: '答案', resultText: `答案是 ${c}` })
   if (levelId === 'L2A') {
     if (op !== '+') return { error: `L2加应为加法，实际 ${a} ${op} ${b}` }
-    return mk([
-      { no: 1, kind: 'split', title: `拆 ${c}`, tree: { whole: c, left: a, right: b } },
-      { no: 2, kind: 'equation', title: '合起来', equation: { a, op: '+', b, result: c } },
-      resultStep(3),
-    ])
+    return mk(
+      [
+        { no: 1, kind: 'split', title: `拆 ${c}`, tree: { whole: c, left: a, right: b } },
+        { no: 2, kind: 'equation', title: '合起来', equation: { a, op: '+', b, result: c } },
+        resultStep(3),
+      ],
+      // 仅拆法树：答案就是顶圆 c（整体）。
+      { shape: 'split', b: c, left: a, right: b, answerIds: ['B'], answerValues: [c] },
+    )
   }
   if (levelId === 'L3S') {
     if (op !== '-') return { error: `L3减应为减法，实际 ${a} ${op} ${b}` }
-    return mk([
-      { no: 1, kind: 'split', title: `拆 ${a}`, tree: { whole: a, left: b, right: c } },
-      { no: 2, kind: 'equation', title: '算一算', equation: { a, op: '-', b, result: c } },
-      resultStep(3),
-    ])
+    return mk(
+      [
+        { no: 1, kind: 'split', title: `拆 ${a}`, tree: { whole: a, left: b, right: c } },
+        { no: 2, kind: 'equation', title: '算一算', equation: { a, op: '-', b, result: c } },
+        resultStep(3),
+      ],
+      // 仅拆法树：减法就是拆法倒读；答案是右下部分圆 c。
+      { shape: 'split', b: a, left: b, right: c, answerIds: ['D'], answerValues: [c] },
+    )
   }
   if (levelId === 'L4A' || levelId === 'L4S') {
     if (a < 11 || a > 19 || b > 9) return { error: `${levelId} 应为十几加/减一位数，实际 ${a} ${op} ${b}` }
@@ -460,11 +653,15 @@ function drillSteps(
     const mid = op === '+' ? ones + b : ones - b
     if (mid < 0 || mid > 9) return { error: `个位 ${ones} ${op} ${b} 等于 ${mid}，不在 0–9` }
     if (10 + mid !== c) return { error: `10 加 ${mid} 不等于 ${c}` }
-    return mk([
-      { no: 1, kind: 'split', title: `拆 ${a}`, tree: { whole: a, left: 10, right: ones } },
-      { no: 2, kind: 'equation', title: '算个位', equation: { a: ones, op, b, result: mid } },
-      { no: 3, kind: 'equation', title: '合起来', equation: { a: 10, op: '+', b: mid, result: c } },
-    ])
+    return mk(
+      [
+        { no: 1, kind: 'split', title: `拆 ${a}`, tree: { whole: a, left: 10, right: ones } },
+        { no: 2, kind: 'equation', title: '算个位', equation: { a: ones, op, b, result: mid } },
+        { no: 3, kind: 'equation', title: '合起来', equation: { a: 10, op: '+', b: mid, result: c } },
+      ],
+      // L4：个位（右部分圆）先与 b 汇合，10（左部分圆）最后再合；joinSide 为右。
+      { shape: 'full', b: a, left: 10, right: ones, other: b, op, join: mid, result: c, joinSide: 'right', answerIds: ['S'], answerValues: [c] },
+    )
   }
   if (levelId === 'L7A' || levelId === 'L7S') {
     const isTens = (n: number) => n % 10 === 0
@@ -472,20 +669,40 @@ function drillSteps(
     if (levelId === 'L7S' && op !== '-') return { error: `L7减应为减法` }
     if (!isTens(b) && !isTens(a)) return { error: `L7 应含整十数，实际 ${a} ${op} ${b}` }
     if (isTens(a) && isTens(b)) {
-      return mk([
-        { no: 1, kind: 'split', title: `拆 ${c}`, tree: { whole: c, left: a, right: b } },
-        { no: 2, kind: 'equation', title: '算一算', equation: { a, op, b, result: c } },
-        resultStep(3),
-      ])
+      if (op === '+') {
+        return mk(
+          [
+            { no: 1, kind: 'split', title: `拆 ${c}`, tree: { whole: c, left: a, right: b } },
+            { no: 2, kind: 'equation', title: '算一算', equation: { a, op, b, result: c } },
+            resultStep(3),
+          ],
+          // 仅拆法树：答案就是顶圆 c（整体）。
+          { shape: 'split', b: c, left: a, right: b, answerIds: ['B'], answerValues: [c] },
+        )
+      }
+      // 减法：a 拆成 b 和 c（得数在右部分圆）。旧代码错写成 c 拆成 a 和 b
+      //（如 50 拆成 80 和 30，80＋30≠50），画出来是错图，现修正。
+      return mk(
+        [
+          { no: 1, kind: 'split', title: `拆 ${a}`, tree: { whole: a, left: b, right: c } },
+          { no: 2, kind: 'equation', title: '算一算', equation: { a, op, b, result: c } },
+          resultStep(3),
+        ],
+        { shape: 'split', b: a, left: b, right: c, answerIds: ['D'], answerValues: [c] },
+      )
     }
     const two = isTens(b) ? a : b
     const tens = Math.floor(two / 10) * 10
     const ones = two % 10
-    return mk([
-      { no: 1, kind: 'split', title: `拆 ${two}`, tree: { whole: two, left: tens, right: ones } },
-      { no: 2, kind: 'equation', title: '算一算', equation: { a, op, b, result: c } },
-      resultStep(3),
-    ])
+    return mk(
+      [
+        { no: 1, kind: 'split', title: `拆 ${two}`, tree: { whole: two, left: tens, right: ones } },
+        { no: 2, kind: 'equation', title: '算一算', equation: { a, op, b, result: c } },
+        resultStep(3),
+      ],
+      // 仅拆法树：只拆非整十的那个数作口算提示；答案 c 不是树上节点，不标 ★。
+      { shape: 'split', b: two, left: tens, right: ones },
+    )
   }
   // L10加 / L10减：两位数加/减两位数，分两步：先加/减整十数，再加/减一位数。
   const bTens = Math.floor(b / 10) * 10
@@ -496,11 +713,15 @@ function drillSteps(
   if (op === '+' ? mid + bOnes !== c : mid - bOnes !== c) {
     return { error: `第二步 ${mid} ${op} ${bOnes} 不等于 ${c}` }
   }
-  return mk([
-    { no: 1, kind: 'split', title: `拆 ${b}`, tree: { whole: b, left: bTens, right: bOnes } },
-    { no: 2, kind: 'equation', title: op === '+' ? '先加整十' : '先减整十', equation: { a, op, b: bTens, result: mid } },
-    { no: 3, kind: 'equation', title: op === '+' ? '再加个位' : '再减个位', equation: { a: mid, op, b: bOnes, result: c } },
-  ])
+  return mk(
+    [
+      { no: 1, kind: 'split', title: `拆 ${b}`, tree: { whole: b, left: bTens, right: bOnes } },
+      { no: 2, kind: 'equation', title: op === '+' ? '先加整十' : '先减整十', equation: { a, op, b: bTens, result: mid } },
+      { no: 3, kind: 'equation', title: op === '+' ? '再加个位' : '再减个位', equation: { a: mid, op, b: bOnes, result: c } },
+    ],
+    // L10：先加/减整十（题干另一数 a ± 整十部分），再加/减个位；末步运算符与本题同号。
+    { shape: 'full', b, left: bTens, right: bOnes, other: a, op, join: mid, result: c, joinSide: 'left', joinOrder: 'other-first', finalOp: op, answerIds: ['S'], answerValues: [c] },
+  )
 }
 
 /** 推导一道阶梯补题的 3 步分解图；失败返回 null（调用处只显示讲解）。 */

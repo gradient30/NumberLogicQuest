@@ -1262,6 +1262,10 @@ export default function App() {
   }
   // match：左右两列连线；先点一列一张，再点另一列一张判定；对了画绿线，
   // 错了画红 X 线（1.2 秒后消失），可重选不罚；3 对全配对完成出讲解。
+  // 点选即读“选择了X”（只读文字，去掉开头的 emoji 与空格）：首次点选、
+  // 同列切换各一次 habitSpeak；判定点选与反馈同一 habitSpeak 调用，
+  // 答对 ["选择了Y", habit-correct, explain]、答错 ["选择了Y", habit-wrong, hint]；
+  // 再点已选中的卡取消选中时不朗读。
   function habitPickMatch(side: 'left' | 'right', orig: number) {
     const item = habitCurrentItem()
     if (!item || habitSolved || item.kind !== 'match') return
@@ -1271,12 +1275,16 @@ export default function App() {
       setHabitMatchSel(null)
       return
     }
+    // 刚点的卡的朗读文本（Y/X）：去掉选项开头的 emoji 与空格，只读文字。
+    const pickedText = `选择了${stripEmoji(step.options[orig])}`
     if (habitMatchSel === null) {
       setHabitMatchSel({ side, orig })
+      habitSpeak([pickedText])
       return
     }
     if (habitMatchSel.side === side) {
       setHabitMatchSel({ side, orig })
+      habitSpeak([pickedText])
       return
     }
     const left = side === 'left' ? orig : habitMatchSel.orig
@@ -1291,15 +1299,17 @@ export default function App() {
         const celebrated = finishHabitItem(item, true)
         habitSpeak(
           celebrated && !preview
-            ? [HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
-            : [HABIT_COPY['habit-correct'], step.explain],
+            ? [pickedText, HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
+            : [pickedText, HABIT_COPY['habit-correct'], step.explain],
         )
+      } else {
+        habitSpeak([pickedText, HABIT_COPY['habit-correct'], step.explain])
       }
     } else {
       setHabitMatchBad({ left, right })
       setHabitMatchSel(null)
       setHabitWrong(true)
-      habitSpeak([HABIT_COPY['habit-wrong'], step.hint])
+      habitSpeak([pickedText, HABIT_COPY['habit-wrong'], step.hint])
       const itemId = item.id
       if (habitMatchBadTimer.current !== null) window.clearTimeout(habitMatchBadTimer.current)
       habitMatchBadTimer.current = window.setTimeout(() => {
@@ -2124,7 +2134,8 @@ export default function App() {
           {PRACTICE_GROUPS.map((g) => {
             const correct = practiceGroupCorrect(g.group)
             const done = practiceProgress.groups[g.group]?.done
-            // 示范分解图：该组第 1 题做标准例题；推导失败则不渲染、不报错。
+            // 示范分解图：该组第 1 题做标准例题，只画第 ① 步拆法树（mode="split"：
+            // 不画汇合、不标答案），首页不再提前泄漏完整推导与答案；推导失败则不渲染、不报错。
             const demoQ = practiceQuestionsOfGroup(g.group)[0]
             const demoDiagram = deriveBondDiagram(demoQ, g.group)
             return (
@@ -2148,7 +2159,7 @@ export default function App() {
                 </div>
                 {demoDiagram && (
                   <div className="bond-demo">
-                    <BondDiagram data={demoDiagram} color={g.color} label={`示范：${demoQ.title}`} />
+                    <BondDiagram data={demoDiagram} color={g.color} label="示范：拆法" mode="split" />
                   </div>
                 )}
               </button>
@@ -2944,8 +2955,10 @@ export default function App() {
         ? magicOptionOrder
         : mq.options.map((_, i) => i)
     // 反馈分解图：与阶梯题同一推导（PR 题按组、LD 题按关卡；M09 题无图，不渲染）
+    // 注意：题号取 id.slice(4)（如 PR-Q25 → 25）；旧代码 slice(5) 只取末位数字，
+    // 两位数题号会算错组别、推导返回 null、图悄悄消失（仅 PR-Q01–Q09 能画出）。
     const mBond = mq.id.startsWith('PR-')
-      ? deriveBondDiagram(mq, Math.ceil(Number(mq.id.slice(5)) / 12))
+      ? deriveBondDiagram(mq, Math.ceil(Number(mq.id.slice(4)) / 12))
       : mq.id.startsWith('LD') && MAGIC_DRILL_LEVEL[mq.id]
         ? deriveDrillDiagram(mq, MAGIC_DRILL_LEVEL[mq.id])
         : null
@@ -3145,7 +3158,7 @@ export default function App() {
     ? deriveBondDiagram(q, view.name === 'practice-quiz' ? view.group : 0)
     : view.name === 'ladder-quiz'
       ? q.id.startsWith('PR-')
-        ? deriveBondDiagram(q, Math.ceil(Number(q.id.slice(5)) / 12))
+        ? deriveBondDiagram(q, Math.ceil(Number(q.id.slice(4)) / 12))
         : q.id.startsWith('LD')
           ? deriveDrillDiagram(q, view.level as DrillLevelId)
           : null
@@ -3280,7 +3293,7 @@ export default function App() {
                   const wq = ladderQuestionById(id)
                   if (!wq) return null
                   const wd = wq.id.startsWith('PR-')
-                    ? deriveBondDiagram(wq, Math.ceil(Number(wq.id.slice(5)) / 12))
+                    ? deriveBondDiagram(wq, Math.ceil(Number(wq.id.slice(4)) / 12))
                     : wq.id.startsWith('LD')
                       ? deriveDrillDiagram(wq, lqResult.level as DrillLevelId)
                       : null
