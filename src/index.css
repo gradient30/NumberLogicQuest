@@ -178,6 +178,13 @@ button:disabled { opacity: 0.55; cursor: default; }
 .option.dim { opacity: 0.5; }
 .option.sel { border-color: var(--blue); background: #e7f5ff; }
 
+/* ---- 生活习惯小岛：配对连线（左右两列 + 绝对定位连线层） ---- */
+.habit-match-wrap { position: relative; }
+.habit-match-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 26px; margin: 18px 0 10px; }
+.habit-match-col { display: grid; gap: 10px; align-content: start; }
+.habit-match-col .option { margin: 0; }
+.habit-match-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+
 /* ---- 生活习惯小岛：吃饭小比赛 ---- */
 /* 计时行吸顶：进行中“还剩 X 秒 / 吃了 N 个”不滚出视野 */
 .habit-race-timer {
@@ -300,7 +307,7 @@ button:focus-visible {
   outline: 3px solid #74c0fc;
   outline-offset: 2px;
 }
-.option:hover:not(:disabled) { border-color: var(--blue); background: #e7f5ff; }
+.option:hover:not(:disabled) { border-color: #a9d6f2; background: #f4f9ff; }
 
 /* ---- Web 端：平板 ---- */
 @media (min-width: 768px) {

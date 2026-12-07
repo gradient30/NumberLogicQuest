@@ -1,6 +1,6 @@
 // 生活习惯小岛 headless 自查：node scripts/check-habits.mjs（先 npm run build）
 // 覆盖：① 导航与首页入口在位、5 模块卡片齐全；② 五种玩法各跑通 1 道
-// （choice 答对/答错、match 配对、plate 三步、sort 排序、race 计时计分）；
+// （choice 答对/答错、match 左右连线（两列结构/列内打乱/绿线/红 X 线）、plate 三步、sort 排序、race 计时计分）；
 // ③ 模块 10 项全答授勋章、再玩不重复授；④ 家长报告习惯行数字正确；
 // ⑤ 家长预览 P0 快照比对（预览前记 7 个进度键，预览里把习惯 5 模块各答题、
 // 通关、清进度按钮都点一遍，退出后逐键比对 0 变化）；⑥ 390px 与 1280px 无溢出；
@@ -191,9 +191,10 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
     const fb = await page.locator('[data-testid="habit-feedback"]').innerText()
     assert(fb.includes(step.explain), `答对反馈应含讲解，实际：${fb}`)
   } else if (item.kind === 'match') {
-    // 配对表 answer[i] = 与第 i 张卡配对的下标；按文本点卡（DOM 顺序已打乱）
+    // 配对表 answer[i] = 与第 i 张卡配对的下标；左列 options[0..2]、右列 options[3..5]；
+    // 按文本点卡（列内顺序已打乱）
     const pairs = []
-    for (let i = 0; i < 6; i++) if (i < step.answer[i]) pairs.push([i, step.answer[i]])
+    for (let i = 0; i < 3; i++) pairs.push([i, step.answer[i]])
     assert(pairs.length === 3, `${itemId} 应恰好 3 对`)
     async function clickMatchCard(optionText) {
       await page.evaluate((t) => {
@@ -205,12 +206,46 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
       }, optionText)
       await sleep(120)
     }
-    // 玩法说明可见、选中态为 sel、点已选卡取消选中（不判错）
+    /** 某列卡片的 data-card（orig 下标）按 DOM 顺序 */
+    async function columnCards(side) {
+      return page.evaluate((s) => {
+        return [...document.querySelectorAll(`[data-testid="habit-match-col-${s}"] [data-testid="habit-match-card"]`)].map(
+          (x) => Number(x.getAttribute('data-card')),
+        )
+      }, side)
+    }
+    async function matchedCards() {
+      return page.evaluate(() =>
+        [...document.querySelectorAll('[data-testid="habit-match-card"][data-matched="true"]')].map(
+          (x) => x.textContent.trim().replace(/^✅ /, ''),
+        ),
+      )
+    }
+    // 两列结构：左列恰好是 options[0..2]、右列恰好是 options[3..5]，同一张卡不在两列出现
+    const leftCards = await columnCards('left')
+    const rightCards = await columnCards('right')
+    assert(leftCards.length === 3 && rightCards.length === 3, `左右列应各 3 张卡，实际左 ${leftCards} 右 ${rightCards}`)
+    assert(JSON.stringify([...leftCards].sort()) === JSON.stringify([0, 1, 2]), `左列应为 options[0..2] 的集合，实际：${leftCards}`)
+    assert(JSON.stringify([...rightCards].sort()) === JSON.stringify([3, 4, 5]), `右列应为 options[3..5] 的集合，实际：${rightCards}`)
+    assert(new Set([...leftCards, ...rightCards]).size === 6, '同一张卡不应在两列同时出现')
+    // 列内打乱：同一题新鲜打开 5 次，左右列顺序每次都是对应集合的排列，且至少出现 2 种不同顺序
+    const seenOrders = new Set([`${leftCards.join(',')}|${rightCards.join(',')}`])
+    for (let n = 0; n < 4; n++) {
+      await openHabitItem(page, itemId)
+      const l = await columnCards('left')
+      const r = await columnCards('right')
+      assert(JSON.stringify([...l].sort()) === JSON.stringify([0, 1, 2]), `第 ${n + 2} 次打开左列应为 options[0..2] 的排列，实际：${l}`)
+      assert(JSON.stringify([...r].sort()) === JSON.stringify([3, 4, 5]), `第 ${n + 2} 次打开右列应为 options[3..5] 的排列，实际：${r}`)
+      seenOrders.add(`${l.join(',')}|${r.join(',')}`)
+    }
+    assert(seenOrders.size >= 2, `5 次打开应至少出现 2 种不同列顺序，实际只出现 ${seenOrders.size} 种`)
+    // 玩法说明 1 处，文字与清单逐字一致
     assert((await page.locator('[data-testid="habit-match-how"]').count()) === 1, '配对题应显示玩法说明')
     assert(
-      (await page.locator('[data-testid="habit-match-how"]').innerText()).includes(HABIT_COPY['habit-match-how']),
-      '玩法说明文字应与清单一致',
+      (await page.locator('[data-testid="habit-match-how"]').innerText()).trim() === HABIT_COPY['habit-match-how'],
+      '玩法说明文字应与清单逐字一致',
     )
+    // 选中/取消/切换：点左卡选中，再点同一张取消（不判错），点同列另一张只选中后一张
     await clickMatchCard(step.options[pairs[0][0]])
     const selCls = await page.evaluate((t) => {
       const b = [...document.querySelectorAll('[data-testid="habit-match-card"]')].find(
@@ -226,18 +261,64 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
       '再点已选中的卡应取消选中',
     )
     assert((await page.locator('[data-testid="habit-hint"]').count()) === 0, '取消选中不应判错出提示')
-    for (const [a, b] of pairs) {
-      await clickMatchCard(step.options[a])
-      await clickMatchCard(step.options[b])
-      await page.waitForFunction(
-        ([ta, tb]) =>
-          [...document.querySelectorAll('[data-testid="habit-match-card"]')].filter(
-            (x) => x.getAttribute('data-matched') === 'true',
-          ).length >= 2,
-        [step.options[a], step.options[b]],
-        { timeout: 5000 },
-      )
-    }
+    await clickMatchCard(step.options[pairs[0][0]])
+    await clickMatchCard(step.options[pairs[1][0]])
+    const selCards = await page.evaluate(() =>
+      [...document.querySelectorAll('[data-testid="habit-match-card"].sel')].map((x) => x.textContent.trim()),
+    )
+    assert(
+      selCards.length === 1 && selCards[0] === step.options[pairs[1][0]],
+      `点同列另一张应只选中后一张，实际选中：${JSON.stringify(selCards)}`,
+    )
+    // 红 X 线（须在配对完成前做，否则错配的右卡已被禁用点不到）：点左再点错的右 →
+    // 红线组 + X 出现、hint 出现、两卡未 matched；约 1.4s 后红线消失、.sel 数量 0
+    await clickMatchCard(step.options[pairs[0][0]])
+    await clickMatchCard(step.options[pairs[1][1]])
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('[data-testid="habit-match-line-bad"]').length === 1 &&
+        document.querySelectorAll('[data-testid="habit-match-line-x"]').length === 1,
+      null,
+      { timeout: 5000 },
+    )
+    assert((await page.locator('[data-testid="habit-hint"]').count()) === 1, '配错应出现提示')
+    const matchedAfterWrong = await matchedCards()
+    assert(
+      matchedAfterWrong.length === 0,
+      `配错后两卡应未 matched，实际 matched：${JSON.stringify(matchedAfterWrong)}`,
+    )
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="habit-match-line-bad"]').length === 0,
+      null,
+      { timeout: 5000 },
+    )
+    assert(
+      (await page.locator('[data-testid="habit-match-card"].sel').count()) === 0,
+      '红线消失后应无选中卡',
+    )
+    // 错后重选不罚：点正确配对 → 绿线 1 条，两卡 matched
+    await clickMatchCard(step.options[pairs[0][0]])
+    await clickMatchCard(step.options[pairs[0][1]])
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="habit-match-line-ok"]').length === 1,
+      null,
+      { timeout: 5000 },
+    )
+    const matched1 = await matchedCards()
+    assert(matched1.length === 2, `第 1 对配对后应有 2 张卡 matched，实际：${JSON.stringify(matched1)}`)
+    // 先点右：点右卡再点左卡正确配对 → 绿线 2 条，四卡 matched
+    await clickMatchCard(step.options[pairs[1][1]])
+    await clickMatchCard(step.options[pairs[1][0]])
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="habit-match-line-ok"]').length === 2,
+      null,
+      { timeout: 5000 },
+    )
+    const matched2 = await matchedCards()
+    assert(matched2.length === 4, `先点右配对后应有 4 张卡 matched，实际：${JSON.stringify(matched2)}`)
+    // 第 3 对配完出讲解
+    await clickMatchCard(step.options[pairs[2][0]])
+    await clickMatchCard(step.options[pairs[2][1]])
     await page.waitForSelector('[data-testid="habit-feedback"]', { timeout: 5000 })
     const fb = await page.locator('[data-testid="habit-feedback"]').innerText()
     assert(fb.includes(step.explain), `配对完成反馈应含讲解，实际：${fb}`)
@@ -423,6 +504,7 @@ async function main() {
       await gotoHome(page, base)
       // choice：先答错（提示+讲解、可重选），再答对
       await playHabitItem(page, 'H1-03', { wrongFirst: true })
+      assert((await page.locator('[data-testid="habit-match-how"]').count()) === 0, 'choice 题上不应显示配对玩法说明')
       let st = await getStore(page, HABITS_KEY)
       assert(st.answered['H1-03']?.correct === true, 'choice 答对后应写记录')
       // match：3 对全配对

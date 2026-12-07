@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { MODULES, moduleOf } from './data/types'
 import type { Question } from './data/types'
 import { QUESTIONS, questionsOfModule, questionById } from './data/questions'
@@ -746,9 +746,18 @@ export default function App() {
   const [habitSolved, setHabitSolved] = useState(false)
   const [habitWrong, setHabitWrong] = useState(false)
   const [habitChoiceOrder, setHabitChoiceOrder] = useState<number[]>([])
-  const [habitMatchOrder, setHabitMatchOrder] = useState<number[]>([])
-  const [habitMatchSelected, setHabitMatchSelected] = useState<number | null>(null)
-  const [habitMatched, setHabitMatched] = useState<number[]>([])
+  const [habitMatchLeftOrder, setHabitMatchLeftOrder] = useState<number[]>([])
+  const [habitMatchRightOrder, setHabitMatchRightOrder] = useState<number[]>([])
+  const [habitMatchSel, setHabitMatchSel] = useState<{ side: 'left' | 'right'; orig: number } | null>(null)
+  const [habitMatchPairs, setHabitMatchPairs] = useState<{ left: number; right: number }[]>([])
+  const [habitMatchBad, setHabitMatchBad] = useState<{ left: number; right: number } | null>(null)
+  const [habitMatchLines, setHabitMatchLines] = useState<
+    { x1: number; y1: number; x2: number; y2: number; ok: boolean }[]
+  >([])
+  const matchWrapRef = useRef<HTMLDivElement | null>(null)
+  const matchCardRefs = useRef<Record<number, HTMLButtonElement | null>>({})
+  const habitMatchBadTimer = useRef<number | null>(null)
+  const habitMatchItemIdRef = useRef<string | null>(null)
   const [habitSortOrder, setHabitSortOrder] = useState<number[]>([])
   const [habitSortPicked, setHabitSortPicked] = useState<number[]>([])
   const [habitPlateChoices, setHabitPlateChoices] = useState<number[]>([])
@@ -813,6 +822,73 @@ export default function App() {
     if (ladderDerived.length > 0) setLadder(loadLadderState())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // 配对连线：左卡右缘中点 → 右卡左缘中点（相对 wrap 容器）；pairs/bad/当前题
+  // 变化后用 rAF 重算，窗口尺寸变化也重算。
+  function computeHabitMatchLines() {
+    const wrap = matchWrapRef.current
+    if (!wrap) {
+      setHabitMatchLines([])
+      return
+    }
+    const rect = wrap.getBoundingClientRect()
+    const lineFor = (left: number, right: number, ok: boolean) => {
+      const l = matchCardRefs.current[left]
+      const r = matchCardRefs.current[right]
+      if (!l || !r) return null
+      const lr = l.getBoundingClientRect()
+      const rr = r.getBoundingClientRect()
+      return {
+        x1: lr.right - rect.left,
+        y1: lr.top + lr.height / 2 - rect.top,
+        x2: rr.left - rect.left,
+        y2: rr.top + rr.height / 2 - rect.top,
+        ok,
+      }
+    }
+    const lines: { x1: number; y1: number; x2: number; y2: number; ok: boolean }[] = []
+    for (const p of habitMatchPairs) {
+      const ln = lineFor(p.left, p.right, true)
+      if (ln) lines.push(ln)
+    }
+    if (habitMatchBad) {
+      const ln = lineFor(habitMatchBad.left, habitMatchBad.right, false)
+      if (ln) lines.push(ln)
+    }
+    setHabitMatchLines(lines)
+  }
+  useEffect(() => {
+    if (view.name !== 'habit-quiz') return
+    const items = itemsOfModule(view.module)
+    const item = items[Math.min(view.index, items.length - 1)]
+    if (!item || item.kind !== 'match') return
+    let raf = 0
+    const schedule = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(computeHabitMatchLines)
+    }
+    schedule()
+    window.addEventListener('resize', schedule)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('resize', schedule)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [habitMatchPairs, habitMatchBad, view])
+  // 错配红线计时器回调里校验当前题 id：换题后不写旧题状态。
+  useEffect(() => {
+    habitMatchItemIdRef.current =
+      view.name === 'habit-quiz'
+        ? itemsOfModule(view.module)[Math.min(view.index, itemsOfModule(view.module).length - 1)]?.id ?? null
+        : null
+  }, [view])
+  // 错配红线计时器：组件卸载时清掉。
+  useEffect(
+    () => () => {
+      if (habitMatchBadTimer.current !== null) window.clearTimeout(habitMatchBadTimer.current)
+    },
+    [],
+  )
 
   const totalStars = useMemo(
     () => Object.values(progress.stars).reduce((a, b) => a + b, 0),
@@ -1069,9 +1145,15 @@ export default function App() {
     setHabitWrong(false)
     setHabitCelebrate(null)
     habitResetChoiceOrder(item, 0)
-    setHabitMatchOrder(item.kind === 'match' ? shuffle(item.steps[0].options.map((_, i) => i)) : [])
-    setHabitMatchSelected(null)
-    setHabitMatched([])
+    if (habitMatchBadTimer.current !== null) {
+      window.clearTimeout(habitMatchBadTimer.current)
+      habitMatchBadTimer.current = null
+    }
+    setHabitMatchLeftOrder(item.kind === 'match' ? shuffle([0, 1, 2]) : [])
+    setHabitMatchRightOrder(item.kind === 'match' ? shuffle([3, 4, 5]) : [])
+    setHabitMatchSel(null)
+    setHabitMatchPairs([])
+    setHabitMatchBad(null)
     setHabitSortOrder(item.kind === 'sort' ? shuffle(item.steps[0].options.map((_, i) => i)) : [])
     setHabitSortPicked([])
     setHabitPlateChoices([])
@@ -1178,29 +1260,33 @@ export default function App() {
       habitSpeak([HABIT_COPY['habit-wrong'], step.hint, step.explain])
     }
   }
-  // match：点两张卡配对；配对成功打勾，配错给提示重选；6 张全配对完成出讲解。
-  function habitPickMatch(displayIdx: number) {
+  // match：左右两列连线；先点一列一张，再点另一列一张判定；对了画绿线，
+  // 错了画红 X 线（1.2 秒后消失），可重选不罚；3 对全配对完成出讲解。
+  function habitPickMatch(side: 'left' | 'right', orig: number) {
     const item = habitCurrentItem()
     if (!item || habitSolved || item.kind !== 'match') return
     const step = item.steps[0]
-    if (habitMatched.includes(displayIdx)) return
-    if (displayIdx === habitMatchSelected) {
-      setHabitMatchSelected(null)
+    if (habitMatchPairs.some((p) => p.left === orig || p.right === orig)) return
+    if (habitMatchSel && habitMatchSel.side === side && habitMatchSel.orig === orig) {
+      setHabitMatchSel(null)
       return
     }
-    if (habitMatchSelected === null) {
-      setHabitMatchSelected(displayIdx)
+    if (habitMatchSel === null) {
+      setHabitMatchSel({ side, orig })
       return
     }
-    const first = habitMatchSelected
-    const firstOrig = habitMatchOrder[first]
-    const thisOrig = habitMatchOrder[displayIdx]
-    if ((step.answer as number[])[firstOrig] === thisOrig) {
-      const matched2 = [...habitMatched, first, displayIdx]
-      setHabitMatched(matched2)
-      setHabitMatchSelected(null)
+    if (habitMatchSel.side === side) {
+      setHabitMatchSel({ side, orig })
+      return
+    }
+    const left = side === 'left' ? orig : habitMatchSel.orig
+    const right = side === 'right' ? orig : habitMatchSel.orig
+    if ((step.answer as number[])[left] === right) {
+      const pairs2 = [...habitMatchPairs, { left, right }]
+      setHabitMatchPairs(pairs2)
+      setHabitMatchSel(null)
       setHabitWrong(false)
-      if (matched2.length === step.options.length) {
+      if (pairs2.length === 3) {
         setHabitSolved(true)
         const celebrated = finishHabitItem(item, true)
         habitSpeak(
@@ -1210,9 +1296,20 @@ export default function App() {
         )
       }
     } else {
+      setHabitMatchBad({ left, right })
+      setHabitMatchSel(null)
       setHabitWrong(true)
-      setHabitMatchSelected(null)
       habitSpeak([HABIT_COPY['habit-wrong'], step.hint])
+      const itemId = item.id
+      if (habitMatchBadTimer.current !== null) window.clearTimeout(habitMatchBadTimer.current)
+      habitMatchBadTimer.current = window.setTimeout(() => {
+        habitMatchBadTimer.current = null
+        setHabitMatchBad((cur) =>
+          cur && cur.left === left && cur.right === right && habitMatchItemIdRef.current === itemId
+            ? null
+            : cur,
+        )
+      }, 1200)
     }
   }
   // sort：点选排序；排对出讲解，排错给提示、“再试一次”清空重排。
@@ -2542,8 +2639,10 @@ export default function App() {
       habitChoiceOrder.length === hStep.options.length
         ? habitChoiceOrder
         : hStep.options.map((_, i) => i)
-    const hMatchOrder =
-      habitMatchOrder.length === 6 ? habitMatchOrder : hItem.steps[0].options.map((_, i) => i)
+    const hMatchLeftOrder =
+      habitMatchLeftOrder.length === 3 ? habitMatchLeftOrder : [0, 1, 2]
+    const hMatchRightOrder =
+      habitMatchRightOrder.length === 3 ? habitMatchRightOrder : [3, 4, 5]
     const hSortOrder =
       habitSortOrder.length === hItem.steps[0].options.length
         ? habitSortOrder
@@ -2628,28 +2727,60 @@ export default function App() {
           )}
 
           {hItem.kind === 'match' && (
-            <div className="options">
-              {hMatchOrder.map((origIdx, displayIdx) => {
-                const matched = habitMatched.includes(displayIdx)
-                const selected = habitMatchSelected === displayIdx
-                let cls = 'option'
-                if (matched) cls += ' correct'
-                else if (selected) cls += ' sel'
-                return (
-                  <button
-                    key={displayIdx}
-                    className={cls}
-                    data-testid="habit-match-card"
-                    data-card={displayIdx}
-                    data-matched={matched ? 'true' : 'false'}
-                    disabled={habitSolved || matched}
-                    onClick={() => habitPickMatch(displayIdx)}
-                  >
-                    {matched ? '✅ ' : ''}
-                    {hItem.steps[0].options[origIdx]}
-                  </button>
-                )
-              })}
+            <div className="habit-match-wrap" ref={matchWrapRef}>
+              <svg className="habit-match-lines" data-testid="habit-match-lines" aria-hidden="true">
+                {habitMatchLines.map((ln, i) => {
+                  const mx = (ln.x1 + ln.x2) / 2
+                  const my = (ln.y1 + ln.y2) / 2
+                  return ln.ok ? (
+                    <g key={`ok-${i}`} data-testid="habit-match-line-ok">
+                      <line x1={ln.x1} y1={ln.y1} x2={ln.x2} y2={ln.y2} stroke="#2b8a3e" strokeWidth={4} strokeLinecap="round" />
+                      <circle cx={ln.x1} cy={ln.y1} r={5} fill="#2b8a3e" />
+                      <circle cx={ln.x2} cy={ln.y2} r={5} fill="#2b8a3e" />
+                    </g>
+                  ) : (
+                    <g key={`bad-${i}`} data-testid="habit-match-line-bad">
+                      <line x1={ln.x1} y1={ln.y1} x2={ln.x2} y2={ln.y2} stroke="#e03131" strokeWidth={4} strokeLinecap="round" />
+                      <circle cx={mx} cy={my} r={11} fill="#fff" stroke="#e03131" strokeWidth={2} />
+                      <g data-testid="habit-match-line-x" stroke="#e03131" strokeWidth={3.5} strokeLinecap="round">
+                        <line x1={mx - 5} y1={my - 5} x2={mx + 5} y2={my + 5} />
+                        <line x1={mx + 5} y1={my - 5} x2={mx - 5} y2={my + 5} />
+                      </g>
+                    </g>
+                  )
+                })}
+              </svg>
+              <div className="habit-match-cols">
+                {(['left', 'right'] as const).map((side) => (
+                  <div key={side} className="habit-match-col" data-testid={`habit-match-col-${side}`}>
+                    {(side === 'left' ? hMatchLeftOrder : hMatchRightOrder).map((orig) => {
+                      const matched = habitMatchPairs.some((p) => p.left === orig || p.right === orig)
+                      const selected = habitMatchSel?.side === side && habitMatchSel.orig === orig
+                      let cls = 'option'
+                      if (matched) cls += ' correct'
+                      else if (selected) cls += ' sel'
+                      return (
+                        <button
+                          key={orig}
+                          ref={(el) => {
+                            matchCardRefs.current[orig] = el
+                          }}
+                          className={cls}
+                          data-testid="habit-match-card"
+                          data-card={orig}
+                          data-side={side}
+                          data-matched={matched ? 'true' : 'false'}
+                          disabled={habitSolved || matched}
+                          onClick={() => habitPickMatch(side, orig)}
+                        >
+                          {matched ? '✅ ' : ''}
+                          {hItem.steps[0].options[orig]}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

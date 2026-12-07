@@ -55,7 +55,7 @@ export const HABIT_COPY: Record<string, string> = {
   'habit-m4-intro': '生活小习惯：早睡早起、有礼貌、排队等一等。',
   'habit-m5-intro': '运动小健将：跑、跳、单脚站、拍球、钻爬，动起来。',
   'habit-race-how': '吃饭小比赛：时间到了之前，点一点盘子里的食物，把它们吃掉，吃得越多，星星越多。',
-  'habit-match-how': '先点一张卡，再点它的好朋友，配对了打勾。',
+  'habit-match-how': '先点左边一个，再点右边一个，配对了打勾。',
   'habit-race-timeup': '时间到了，看看你吃了多少。',
   'habit-race-again': '再比一次。',
   'habit-correct': '答对了。',
