@@ -12,12 +12,18 @@
 //   ③ 凑百拆分（sequence 型）：visual 为 sequence [a, '？']，explain 首句为
 //      “因为两个数加起来是 T，a 加 c 等于 T”，且 a + c = T，c = 正确答案
 //      → 列式“a + ? = T”。
-//   ④ 其余一律返回 null：口算题（练功房第 3/4/5 组、阶梯补题 LD01–LD62）、
-//      数数/规律/比较/平均分等岛题、以及 explain 数字与 visual 不符的题
-//      （如 M09-Q33 explain 用 71 减 20，visual 却是 71 与 28），visual 不动。
+//   ④ 口算题（mental）：visual 为 numbers 两数 [a, b]，explain 中第一个
+//      “所以 a 加/减 b 等于 c”，且 a、b 与 visual 两数一致，a±b=c=正确答案
+//      → 列式“a + b = ?”或“a - b = ?”。覆盖练功房第 3/4/5 组（PR-Q25–Q60）、
+//      阶梯补题（LD01–LD62）、M09-Q01–Q36，共 134 道。
+//      M09-Q33 首句“因为 71 减 20 等于 51”是破十法中间步（规则①排除），
+//      但末句“所以 71 减 28 等于 43”与卡片 [71,28]、答案 43 完全一致，
+//      规则④用末句推导是正确的，包含在内。
+//   其余一律返回 null：数数/规律/比较/平均分等岛题、以及 explain 数字与
+//   visual 不符或无“所以 a 加/减 b 等于 c”句的题，visual 不动。
 import type { Question } from './types'
 
-export type EquationKind = 'split' | 'complement' | 'hundred'
+export type EquationKind = 'split' | 'complement' | 'hundred' | 'mental'
 
 export interface EquationDisplay {
   kind: EquationKind
@@ -46,6 +52,18 @@ export function equationFor(q: Question): EquationDisplay | null {
     const mc = /^因为 10 减 (\d+) 等于 (\d+)/.exec(ex)
     if (mc && +v.items[1] === 10 && +mc[1] === +v.items[0] && 10 - +mc[1] === +mc[2] && +mc[2] === ans) {
       return { kind: 'complement', tokens: [mc[1], '+', '?', '=', '10'], text: `${mc[1]} + ? = 10` }
+    }
+    // ④ 口算题：a + b = ? / a - b = ?（explain 中第一个“所以 a 加/减 b 等于 c”）
+    const mm = /所以\s*(\d+)\s*(加|减)\s*(\d+)\s*等于\s*(\d+)/.exec(ex)
+    if (mm) {
+      const a = +mm[1]
+      const b = +mm[3]
+      const c = +mm[4]
+      const op = mm[2] === '加' ? '+' : '-'
+      const calc = op === '+' ? a + b : a - b
+      if (a === +v.items[0] && b === +v.items[1] && calc === c && c === ans) {
+        return { kind: 'mental', tokens: [mm[1], op, mm[3], '=', '?'], text: `${mm[1]} ${op} ${mm[3]} = ?` }
+      }
     }
     return null
   }
