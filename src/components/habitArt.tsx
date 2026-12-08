@@ -1,3 +1,12 @@
+import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
+import {
+  habitImageUrl,
+  habitOptionImages,
+  habitSceneImage,
+  HABIT_PLATE_EMPTY_IMAGE,
+} from '../data/habitImages'
+
 // 生活习惯小岛图示集：拟真友好的 inline SVG + emoji 组合。
 // 与现有勋章 SVG、分解图一致的画风：圆润、暖色、带一点笑脸；
 // 不恐怖、不丑化食物或身体。图示 key 来自 HABIT_ITEMS 的 visual / options
@@ -420,6 +429,209 @@ export function HabitPlate({ slots }: { slots: (string | null)[] }) {
           )
         })}
       </svg>
+    </div>
+  )
+}
+
+/** 习惯岛图片（R2 /images/ 路由）：加载失败时回退到 fallback（原有
+ *  SVG/emoji 兜底），绝不留空白、绝不破图。alt 一律用选项文字本身。 */
+export function HabitImage({
+  file,
+  alt,
+  className,
+  fallback,
+  animateClass,
+}: {
+  file: string
+  alt: string
+  className?: string
+  fallback?: ReactNode
+  animateClass?: string
+}) {
+  const [failed, setFailed] = useState(false)
+  // 外层 span 始终保留图片位的尺寸（className 同时落在外层与 img 上）：
+  // 加载失败换成兜底时不改变布局，避免下方按钮移位导致点错。
+  return (
+    <span className={'habit-img-wrap' + (className ? ` ${className}` : '')}>
+      {failed ? (
+        <>{fallback ?? null}</>
+      ) : (
+        <img
+          src={habitImageUrl(file)}
+          alt={alt}
+          className={'habit-img' + (animateClass ? ` ${animateClass}` : '') + (className ? ` ${className}` : '')}
+          loading="lazy"
+          draggable={false}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </span>
+  )
+}
+
+/** 仅 SVG 的图示（无对应 SVG 时渲染空，不输出任何文本）：
+ *  专供选项卡图片加载失败时的兜底——绝不能往按钮里多加一个 emoji 字符，
+ *  否则按钮 textContent 会变，精确文本查找（如 check-habits.mjs 的
+ *  clickHabitOptionText）就找不到该选项。 */
+export function HabitArtIcon({ label, size = 72 }: { label: string; size?: number }) {
+  const k = artKey(label)
+  if (!k) return null
+  return (
+    <span
+      className="habit-art"
+      style={{ display: 'inline-flex', width: size, height: size, alignItems: 'center', justifyContent: 'center', flex: '0 0 auto' }}
+      aria-hidden="true"
+    >
+      <ArtSvg k={k} size={size} />
+    </span>
+  )
+}
+
+/** 选项图：按选项文字取映射文件（组合选项为两张并排）；无映射或加载失败
+ *  时回退到原有 HabitArt 的 SVG（无 SVG 则留空，不加 emoji 文本，见上）。 */
+export function HabitOptionImages({ label, size = 72 }: { label: string; size?: number }) {
+  const files = habitOptionImages(label)
+  if (files.length === 0) return <HabitArtIcon label={label} size={size} />
+  return (
+    <span className="habit-option-imgs">
+      {files.map((f) => (
+        <HabitImage
+          key={f}
+          file={f}
+          alt={label}
+          className="habit-option-img"
+          fallback={<HabitArtIcon label={label} size={size} />}
+        />
+      ))}
+    </span>
+  )
+}
+
+/** 题目场景图（4:3）：加载失败回退到现有 HabitVisual（emoji/SVG 行）。 */
+export function HabitSceneImage({
+  itemId,
+  visual,
+  alt,
+}: {
+  itemId: string
+  visual: string[]
+  alt: string
+}) {
+  const [failed, setFailed] = useState(false)
+  // 失败回退也占满同一个 4:3 盒（habit-scene-fallback 与图片同尺寸），
+  // 否则 emoji 行比图片矮约 170px，下方题干与选项会整体上移。
+  if (failed)
+    return (
+      <div className="habit-scene">
+        <div className="habit-scene-fallback">
+          <HabitVisual visual={visual} />
+        </div>
+      </div>
+    )
+  return (
+    <div className="habit-scene">
+      <img
+        src={habitImageUrl(habitSceneImage(itemId))}
+        alt={alt}
+        className="habit-scene-img"
+        loading="lazy"
+        draggable={false}
+        onError={() => setFailed(true)}
+      />
+    </div>
+  )
+}
+
+/** 餐盘（plate 玩法）：优先用 dyn-plate-empty.webp 作底图，已选菜以文字芯片
+ *  叠在盘上三格（展示位 [蛋白质，主食，蔬菜]，与 HabitPlate 一致）；
+ *  图片加载失败回退到现有 HabitPlate SVG。 */
+export function HabitPlateVisual({ slots }: { slots: (string | null)[] }) {
+  const [failed, setFailed] = useState(false)
+  // 失败回退也占满同一个 3:2 盒（habit-plate-fallback 与图片底图同尺寸），
+  // 否则 240×170 的 SVG 比图片底图矮约 40px，下方选项会整体上移。
+  // 外层不挂 data-testid（HabitPlate 根节点自带，避免同一 testid 出现两次）。
+  if (failed)
+    return (
+      <div className="habit-plate-img">
+        <div className="habit-plate-fallback">
+          <HabitPlate slots={slots} />
+        </div>
+      </div>
+    )
+  const labels = ['蛋白质', '主食', '蔬菜']
+  const order = [1, 0, 2] // 展示位 -> slots 下标：左=蛋白质(步骤2)，中=主食(步骤1)，右=蔬菜(步骤3)
+  return (
+    <div className="habit-plate-img" data-testid="habit-plate">
+      <img
+        src={habitImageUrl(HABIT_PLATE_EMPTY_IMAGE)}
+        alt="空餐盘"
+        className="habit-plate-img-bg"
+        loading="lazy"
+        draggable={false}
+        onError={() => setFailed(true)}
+      />
+      <div className="habit-plate-slots">
+        {order.map((si, i) => (
+          <span key={i} className={'habit-plate-slot' + (slots[si] ? ' filled' : '')}>
+            {slots[si] ?? labels[i]}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** 步骤图轮播（只作展示，不改变任何玩法与答案判定）：按给定顺序自动轮播
+ *  本组步骤图，配“第 x 步/共 n 步”；点左右箭头可手动切换。 */
+export function HabitStepCarousel({
+  steps,
+}: {
+  steps: { label: string; files: string[] }[]
+}) {
+  const [idx, setIdx] = useState(0)
+  const n = steps.length
+  useEffect(() => {
+    if (n <= 1) return
+    const t = window.setInterval(() => setIdx((v) => (v + 1) % n), 2600)
+    return () => window.clearInterval(t)
+  }, [n])
+  useEffect(() => setIdx(0), [steps[0]?.label])
+  if (n === 0) return null
+  const cur = steps[idx % n]
+  return (
+    <div className="habit-carousel" data-testid="habit-step-carousel">
+      <button
+        type="button"
+        className="habit-carousel-arrow"
+        aria-label="上一步"
+        onClick={() => setIdx((v) => (v - 1 + n) % n)}
+      >
+        ‹
+      </button>
+      <div className="habit-carousel-body">
+        <span className="habit-option-imgs">
+          {cur.files.map((f) => (
+            <HabitImage
+              key={f}
+              file={f}
+              alt={cur.label}
+              className="habit-carousel-img"
+              fallback={<HabitArtIcon label={cur.label} size={72} />}
+            />
+          ))}
+        </span>
+        <div className="habit-carousel-step">
+          第 {idx + 1} 步/共 {n} 步
+        </div>
+      </div>
+      <button
+        type="button"
+        className="habit-carousel-arrow"
+        aria-label="下一步"
+        onClick={() => setIdx((v) => (v + 1) % n)}
+      >
+        ›
+      </button>
     </div>
   )
 }

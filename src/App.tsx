@@ -80,7 +80,15 @@ import {
   recordHabitMedal,
 } from './habitsApi'
 import type { HabitsState } from './habitsApi'
-import { HabitArt, HabitArtStyles, HabitPlate, HabitVisual } from './components/habitArt'
+import { HabitArtStyles, HabitImage, HabitOptionImages, HabitPlateVisual, HabitSceneImage, HabitStepCarousel } from './components/habitArt'
+import {
+  habitModuleImage,
+  habitMedalImage,
+  habitOptionImages,
+  HABIT_BOX_IMAGE,
+  HABIT_CHEW_IMAGE,
+  HABIT_DRESS_STEPS,
+} from './data/habitImages'
 import {
   isSpeechSupported,
   speakText,
@@ -2431,7 +2439,12 @@ export default function App() {
                   data-module={m.id}
                   onClick={() => openHabitModule(m.id)}
                 >
-                  <div className="module-emoji">{m.emoji}</div>
+                  <HabitImage
+                    file={habitModuleImage(m.id)}
+                    alt={m.name}
+                    className="habit-module-img"
+                    fallback={<div className="module-emoji">{m.emoji}</div>}
+                  />
                   <div className="module-name">{m.name}</div>
                   <div className="module-desc">{m.desc}</div>
                   <div className="module-progress">
@@ -3128,6 +3141,12 @@ export default function App() {
         </header>
         <div className="card" data-testid="habit-box">
           <h2>🌱 {HABIT_COPY['habit-box-title']}</h2>
+          <HabitImage
+            file={HABIT_BOX_IMAGE}
+            alt={HABIT_COPY['habit-box-title']}
+            className="habit-box-img"
+            fallback={null}
+          />
           <p className="big-line">
             习惯勋章 <b data-testid="habit-box-count">{habitMedalCount(habits)}</b>/5 枚
           </p>
@@ -3145,7 +3164,13 @@ export default function App() {
                   data-state={earned ? 'earned' : 'unearned'}
                 >
                   <div className="magic-slot-name">
-                    {m.medal.emoji} {m.medal.name}
+                    <HabitImage
+                      file={habitMedalImage(m.id)}
+                      alt={m.medal.name}
+                      className="habit-medal-img"
+                      fallback={<span>{m.medal.emoji}</span>}
+                    />{' '}
+                    {m.medal.name}
                   </div>
                   <div className="magic-slot-state">
                     {earned
@@ -3172,7 +3197,12 @@ export default function App() {
               data-module={m.id}
               style={{ borderTop: `4px solid ${m.color}` }}
             >
-              <div className="module-emoji">{m.emoji}</div>
+              <HabitImage
+                file={habitModuleImage(m.id)}
+                alt={m.name}
+                className="habit-module-img"
+                fallback={<div className="module-emoji">{m.emoji}</div>}
+              />
               <h2>{m.name}</h2>
               <p className="muted">{m.intro}</p>
               <p className="big-line">
@@ -3235,6 +3265,22 @@ export default function App() {
           )
         : []
     const hSolvedStep = hItem.kind === 'plate' ? hItem.steps[hItem.steps.length - 1] : hItem.steps[0]
+    // sort 正确顺序的步骤图（只作轮播展示，不参与答案判定）；
+    // H3-02 穿衣两步：内衣 → 外套（正确顺序整图见正确选项的 act-ok-dress-order.webp）。
+    const hSortCorrectSteps =
+      hItem.kind === 'sort'
+        ? (hItem.steps[0].answer as number[]).map((oi) => ({
+            label: hItem.steps[0].options[oi],
+            files: habitOptionImages(hItem.steps[0].options[oi]),
+          }))
+        : []
+    const hDressSteps =
+      hItem.id === 'H3-02'
+        ? [
+            { label: '先穿内衣', files: [HABIT_DRESS_STEPS[0]] },
+            { label: '再穿外套', files: [HABIT_DRESS_STEPS[1]] },
+          ]
+        : []
     return (
       <div className="app">
         <PreviewBanner preview={preview} />
@@ -3270,7 +3316,7 @@ export default function App() {
             </button>
           )}
           <p className="quiz-story">{hItem.scenario}</p>
-          <HabitVisual visual={hItem.visual} />
+          <HabitSceneImage itemId={hItem.id} visual={hItem.visual} alt={hItem.title} />
           <p className="quiz-question">{hStep.question}</p>
           {hItem.kind === 'match' && (
             <p className="muted" data-testid="habit-match-how">
@@ -3280,7 +3326,7 @@ export default function App() {
 
           {(hItem.kind === 'choice' || hItem.kind === 'plate') && (
             <>
-              {hItem.kind === 'plate' && <HabitPlate slots={hPlateSlots} />}
+              {hItem.kind === 'plate' && <HabitPlateVisual slots={hPlateSlots} />}
               <div className="options">
                 {hChoiceOrder.map((optIdx) => {
                   const isAnswer = optIdx === hStep.answer
@@ -3291,17 +3337,19 @@ export default function App() {
                   return (
                     <button
                       key={optIdx}
-                      className={cls}
+                      className={cls + ' habit-option-with-img'}
                       data-testid="habit-option"
                       data-option-index={optIdx}
                       disabled={habitSolved}
                       onClick={() => habitPickChoice(optIdx)}
                     >
-                      {hStep.options[optIdx]}
+                      <HabitOptionImages label={hStep.options[optIdx]} />
+                      <span className="habit-option-label">{hStep.options[optIdx]}</span>
                     </button>
                   )
                 })}
               </div>
+              {hItem.id === 'H3-02' && <HabitStepCarousel steps={hDressSteps} />}
             </>
           )}
 
@@ -3344,7 +3392,7 @@ export default function App() {
                           ref={(el) => {
                             matchCardRefs.current[orig] = el
                           }}
-                          className={cls}
+                          className={cls + ' habit-option-with-img'}
                           data-testid="habit-match-card"
                           data-card={orig}
                           data-side={side}
@@ -3352,8 +3400,11 @@ export default function App() {
                           disabled={habitSolved || matched}
                           onClick={() => habitPickMatch(side, orig)}
                         >
-                          {matched ? '✅ ' : ''}
-                          {hItem.steps[0].options[orig]}
+                          <HabitOptionImages label={hItem.steps[0].options[orig]} />
+                          <span className="habit-option-label">
+                            {matched ? '✅ ' : ''}
+                            {hItem.steps[0].options[orig]}
+                          </span>
                         </button>
                       )
                     })}
@@ -3364,26 +3415,55 @@ export default function App() {
           )}
 
           {hItem.kind === 'sort' && (
-            <div className="options">
-              {hSortOrder.map((origIdx, displayPos) => {
-                const pickNo = habitSortPicked.indexOf(displayPos)
-                const picked = pickNo >= 0
-                return (
-                  <button
-                    key={displayPos}
-                    className={'option' + (picked ? ' dim' : '')}
-                    data-testid="habit-sort-card"
-                    data-card={displayPos}
-                    data-picked={picked ? 'true' : 'false'}
-                    disabled={habitSolved || picked}
-                    onClick={() => habitPickSort(displayPos)}
-                  >
-                    {picked ? `${pickNo + 1}. ` : ''}
-                    {hItem.steps[0].options[origIdx]}
-                  </button>
-                )
-              })}
-            </div>
+            <>
+              <div className="options">
+                {hSortOrder.map((origIdx, displayPos) => {
+                  const pickNo = habitSortPicked.indexOf(displayPos)
+                  const picked = pickNo >= 0
+                  return (
+                    <button
+                      key={displayPos}
+                      className={'option habit-option-with-img' + (picked ? ' dim' : '')}
+                      data-testid="habit-sort-card"
+                      data-card={displayPos}
+                      data-picked={picked ? 'true' : 'false'}
+                      disabled={habitSolved || picked}
+                      onClick={() => habitPickSort(displayPos)}
+                    >
+                      <HabitOptionImages label={hItem.steps[0].options[origIdx]} />
+                      <span className="habit-option-label">
+                        {picked ? `${pickNo + 1}. ` : ''}
+                        {hItem.steps[0].options[origIdx]}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="habit-sort-slots" data-testid="habit-sort-slots">
+                {hSortOrder.map((_, slotIdx) => {
+                  const displayPos = habitSortPicked[slotIdx]
+                  const label =
+                    displayPos !== undefined
+                      ? hItem.steps[0].options[hSortOrder[displayPos]]
+                      : null
+                  return (
+                    <span key={slotIdx} className={'habit-sort-slot' + (label ? ' filled' : '')}>
+                      {label ? (
+                        <>
+                          <HabitOptionImages label={label} size={40} />
+                          <span className="habit-sort-slot-text">
+                            {slotIdx + 1}. {label}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="habit-sort-slot-text">第 {slotIdx + 1} 步</span>
+                      )}
+                    </span>
+                  )
+                })}
+              </div>
+              <HabitStepCarousel steps={hSortCorrectSteps} />
+            </>
           )}
 
           {hItem.kind === 'race' && hItem.race && (
@@ -3410,7 +3490,7 @@ export default function App() {
                       return (
                         <button
                           key={food}
-                          className="option"
+                          className="option habit-option-with-img"
                           data-testid="habit-race-food"
                           data-food={food}
                           data-eaten={eaten ? 'true' : 'false'}
@@ -3419,11 +3499,19 @@ export default function App() {
                           style={eaten ? { opacity: 0.35 } : undefined}
                         >
                           {chewing ? (
-                            <span className="habit-chew">嚼一嚼 😋</span>
+                            <span className="habit-chew">
+                              <HabitImage
+                                file={HABIT_CHEW_IMAGE}
+                                alt="嚼一嚼"
+                                className="habit-chew-img"
+                                fallback={null}
+                              />
+                              嚼一嚼
+                            </span>
                           ) : (
                             <>
-                              <HabitArt label={food} size={40} />
-                              {food}
+                              <HabitOptionImages label={food} size={56} />
+                              <span className="habit-option-label">{food}</span>
                             </>
                           )}
                         </button>
@@ -3490,7 +3578,15 @@ export default function App() {
 
           {habitCelebrate && (
             <div className="feedback correct-box pop" data-testid="habit-celebrate">
-              <div className="praise habit-star-pop">⭐ {HABIT_COPY['habit-module-complete']}</div>
+              <div className="praise habit-star-pop">
+                <HabitImage
+                  file={habitMedalImage(habitCelebrate.module)}
+                  alt={HABIT_MODULES.find((m) => m.id === habitCelebrate.module)?.medal.name ?? '勋章'}
+                  className="habit-medal-img"
+                  fallback={<span>⭐</span>}
+                />{' '}
+                {HABIT_COPY['habit-module-complete']}
+              </div>
               {preview ? (
                 <div className="explain">{HABIT_COPY['habit-preview-note']}</div>
               ) : (

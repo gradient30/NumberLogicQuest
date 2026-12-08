@@ -4,9 +4,14 @@
 //    POST /api/progress/clear：按 device_id 清空该设备的 D1 记录（只删该设备行）；
 // 2. GET /audio/<hash>.<ext>：从 R2 桶取预生成 TTS 音频（Edge-TTS MP3 / marin MP3
 //    预生成，另有 marin WAV 按需合成缓存）；
+// 3. GET /images/<file>.webp：从 R2 桶取生活习惯小岛图片（images/ 前缀，
+//    252 张 webp；文件名只接受 /^[a-z0-9-]+\.webp$/，命名空间内不存在
+//    返回 JSON 404，绝不落到 SPA index.html；归一化后的穿越路径不在
+//    /images/ 命名空间内，走既有 SPA 回退，见下方路由注释）；
 // 3. POST /api/tts：仅 marin，按需调 OpenAI Realtime 合成（先查 R2 缓存，
 //    未命中才合成，合成后写 R2 再返回；失败返回 JSON 错误，绝不返回假音频）；
 // 4. 其他路径：回退到静态资源（Vite 构建产物），SPA 路由返回 index.html。
+//    注意 /images/ 在静态回退之前处理，见下方路由。
 // 无登录、无个人信息；device_id 只是本机随机串，用来区分设备。
 
 export interface Env {
@@ -342,6 +347,28 @@ export default {
       const obj = await env.AUDIO.get(`${m[1]}.${m[2]}`)
       if (!obj) return json({ error: 'not_found' }, 404)
       return audioResponse(obj.body, m[2] === 'mp3' ? 'audio/mpeg' : 'audio/wav')
+    }
+
+    // GET /images/<file>.webp：R2 生活习惯小岛图片（images/ 前缀）。
+    // 放在 /audio/ 路由之后、静态资源回退之前；文件名白名单
+    // /^[a-z0-9-]+\.webp$/，R2 key 不可能含 / 或 ..。路径穿越
+    // （如 /images/../etc/passwd）经 WHATWG URL 归一化为 /etc/passwd，
+    // 不在 /images/ 命名空间内，走既有 SPA 回退（与任意未知路径相同，
+    // 返回公开 index.html，不返回文件内容、不触 R2）；命名空间内的
+    // 非法文件名与未命中返回 JSON 404，绝不落到 SPA index.html、绝不 500。
+    if (url.pathname.startsWith('/images/')) {
+      if (request.method !== 'GET') return json({ error: 'not_found' }, 404)
+      const m = /^\/images\/([a-z0-9-]+\.webp)$/.exec(url.pathname)
+      if (!m) return json({ error: 'not_found' }, 404)
+      const obj = await env.AUDIO.get(`images/${m[1]}`)
+      if (!obj) return json({ error: 'not_found' }, 404)
+      return new Response(obj.body, {
+        headers: {
+          'Content-Type': 'image/webp',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Access-Control-Allow-Origin': '*',
+        },
+      })
     }
 
     // GitHub Pages 构建产物引用 /NumberLogicQuest/assets/...，
