@@ -27,6 +27,17 @@ const PREVIEW_SENTENCE = PREVIEW_TEXT
 
 // 练功房全 done 播种：⑥⑦⑧ 要进岛题（答对反馈三段），否则“开始探险”先进练功房，
 // PR 题答对反馈只有 2 段，脚本按岛题等 3 段会超时（测试脚本缺陷，非产品缺陷）。
+// “选择了X”文本口径：与 App.tsx stripEmoji 同款（去全部 emoji、压空白、trim），
+// 纯 emoji 选项 strip 后为空 → pickedText 为 ''、head 为空。
+const stripEmoji = (s) =>
+  s
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+const pickedMathText = (opt) => {
+  const t = stripEmoji(opt)
+  return t ? `选择了${t}` : ''
+}
 const PRACTICE_KEY = 'number-logic-quest-practice-v1'
 const PRACTICE_ALL_DONE = { answered: {}, groups: { 1: { done: true, correct: 12 }, 2: { done: true, correct: 12 }, 3: { done: true, correct: 12 }, 4: { done: true, correct: 12 }, 5: { done: true, correct: 12 } }, lastPlayedAt: null }
 
@@ -377,11 +388,13 @@ async function main() {
         const shown = (await page.locator('.wrong-box .explain').innerText()).trim()
         assert(shown === stripWrongPrefix(q.explain), `显示讲解不符：${JSON.stringify(shown)}`)
         assert(!shown.startsWith('太棒了') && !shown.startsWith('答对'), `显示讲解仍带前缀：${shown}`)
-        // 新语音模块把答错反馈分两段读：答错前缀 → 讲解（云音频缺失时两段都走系统语音）。
-        await page.waitForFunction((n) => window.__spoken.length >= n + 2, before, { timeout: 5000 })
-        const spoken = await page.evaluate(() => window.__spoken.slice(-2))
-        assert(spoken[0].text.startsWith('答错了，正确答案是'), `答错朗读第 1 段开头不符：${spoken[0].text}`)
-        assert(spoken[1].text === stripWrongPrefix(q.explain), `答错朗读第 2 段应为去前缀讲解：${spoken[1].text}`)
+        // 新语音模块把答错反馈分四段读：选择了 → 再想一想 → 答错前缀 → 讲解（云音频缺失时四段都走系统语音）。
+        await page.waitForFunction((n) => window.__spoken.length >= n + 4, before, { timeout: 5000 })
+        const spoken = await page.evaluate(() => window.__spoken.slice(-4))
+        assert(spoken[0].text === pickedMathText(wrongText), `答错朗读第 1 段应为选择了：${spoken[0].text}`)
+        assert(spoken[1].text === '再想一想。', `答错朗读第 2 段应为再想一想：${spoken[1].text}`)
+        assert(spoken[2].text.startsWith('答错了，正确答案是'), `答错朗读第 3 段开头不符：${spoken[2].text}`)
+        assert(spoken[3].text === stripWrongPrefix(q.explain), `答错朗读第 4 段应为去前缀讲解：${spoken[3].text}`)
         for (const s of spoken) {
           assert(!s.text.includes('太棒了'), `答错朗读含太棒了：${s.text}`)
           assert(!s.text.includes('答对啦') && !s.text.includes('答对了'), `答错朗读含答对前缀：${s.text}`)
@@ -398,12 +411,13 @@ async function main() {
         await page.waitForSelector('.correct-box', { timeout: 5000 })
         const shown = (await page.locator('.correct-box .explain').innerText()).trim()
         assert(shown === q.explain, `答对显示讲解被改动：${JSON.stringify(shown)}`)
-        // 新语音模块把答对反馈分三段读：表扬语 → 讲解 → 加 1 颗星星（云音频缺失时三段都走系统语音）。
-        await page.waitForFunction((n) => window.__spoken.length >= n + 3, before, { timeout: 5000 })
-        const spoken = await page.evaluate(() => window.__spoken.slice(-3))
-        assert(['答对了。', '正确。', '算对了。', '对了。'].includes(spoken[0].text), `答对朗读第 1 段应为表扬语：${spoken[0].text}`)
-        assert(spoken[1].text === q.explain, `答对朗读第 2 段应为原讲解：${spoken[1].text}`)
-        assert(spoken[2].text === '加 1 颗星星', `答对朗读第 3 段应为星星后缀：${spoken[2].text}`)
+        // 新语音模块把答对反馈分四段读：选择了 → 表扬语 → 讲解 → 加 1 颗星星（云音频缺失时四段都走系统语音）。
+        await page.waitForFunction((n) => window.__spoken.length >= n + 4, before, { timeout: 5000 })
+        const spoken = await page.evaluate(() => window.__spoken.slice(-4))
+        assert(spoken[0].text === pickedMathText(q.options[q.answer]), `答对朗读第 1 段应为选择了：${spoken[0].text}`)
+        assert(['答对了。', '正确。', '算对了。', '对了。'].includes(spoken[1].text), `答对朗读第 2 段应为表扬语：${spoken[1].text}`)
+        assert(spoken[2].text === q.explain, `答对朗读第 3 段应为原讲解：${spoken[2].text}`)
+        assert(spoken[3].text === '加 1 颗星星', `答对朗读第 4 段应为星星后缀：${spoken[3].text}`)
         return `${q.id} 答对，讲解原文不变`
       })
       await check('⑧a 岛内做题流程回归（下一题导航）', async () => {
@@ -432,32 +446,35 @@ async function main() {
         await page.locator('.module-card', { hasText: '补数对' }).first().click()
         await page.waitForSelector('.quiz-title', { timeout: 5000 })
         await sleep(100)
-        // 第 1 题答错：新语音模块分两段读（答错前缀 → 讲解），等两段都读完再断言。
+        // 第 1 题答错：新语音模块分四段读（选择了 → 再想一想 → 答错前缀 → 讲解），等四段都读完再断言。
         let q = await quizQuestion(page)
         const wrongText = q.options.find((o, i) => i !== q.answer)
         let before = await spokenCount(page)
         await clickOption(page, wrongText)
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
-        await page.waitForFunction((n) => window.__spoken.length >= n + 2, before, { timeout: 5000 })
-        let spoken = await page.evaluate(() => window.__spoken.slice(-2))
-        assert(!spoken[1].text.includes('太棒了'), `练功房答错朗读含太棒了：${spoken[1].text}`)
-        assert(spoken[0].text.startsWith('答错了，正确答案是'), `练功房答错朗读第 1 段不符：${spoken[0].text}`)
+        await page.waitForFunction((n) => window.__spoken.length >= n + 4, before, { timeout: 5000 })
+        let spoken = await page.evaluate(() => window.__spoken.slice(-4))
+        assert(!spoken[3].text.includes('太棒了'), `练功房答错朗读含太棒了：${spoken[3].text}`)
+        assert(spoken[0].text === pickedMathText(wrongText), `练功房答错朗读第 1 段应为选择了：${spoken[0].text}`)
+        assert(spoken[1].text === '再想一想。', `练功房答错朗读第 2 段应为再想一想：${spoken[1].text}`)
+        assert(spoken[2].text.startsWith('答错了，正确答案是'), `练功房答错朗读第 3 段不符：${spoken[2].text}`)
         const shownWrong = (await page.locator('.wrong-box .explain').innerText()).trim()
         assert(shownWrong === stripWrongPrefix(q.explain), '练功房答错显示讲解不符')
         const nextBtn = page.locator('button.primary', { hasText: '下一题' })
         assert(await nextBtn.isEnabled(), '练功房答错后下一题按钮应可用')
         await nextBtn.click()
         await sleep(200)
-        // 第 2 题答对：新语音模块分两段读（表扬语 → 讲解），等两段都读完再断言。
+        // 第 2 题答对：新语音模块分三段读（选择了 → 表扬语 → 讲解），等三段都读完再断言。
         q = await quizQuestion(page)
         before = await spokenCount(page)
         await clickOption(page, q.options[q.answer])
         await page.waitForSelector('.correct-box', { timeout: 5000 })
         const shownOk = (await page.locator('.correct-box .explain').innerText()).trim()
         assert(shownOk === q.explain, '练功房答对显示讲解被改动')
-        await page.waitForFunction((n) => window.__spoken.length >= n + 2, before, { timeout: 5000 })
-        spoken = await page.evaluate(() => window.__spoken.slice(-2))
-        assert(spoken[1].text === q.explain, `练功房答对朗读第 2 段应为讲解：${spoken[1].text}`)
+        await page.waitForFunction((n) => window.__spoken.length >= n + 3, before, { timeout: 5000 })
+        spoken = await page.evaluate(() => window.__spoken.slice(-3))
+        assert(spoken[0].text === pickedMathText(q.options[q.answer]), `练功房答对朗读第 1 段应为选择了：${spoken[0].text}`)
+        assert(spoken[2].text === q.explain, `练功房答对朗读第 3 段应为讲解：${spoken[2].text}`)
         assert(!spoken.some((s) => s.text.includes('加 1 颗星星')), '练功房不应读星星后缀')
         assert(await page.locator('button.primary', { hasText: '下一题' }).isEnabled(), '练功房答对后下一题按钮应可用')
         return `${q.id} 练功房答错+答对均正常`

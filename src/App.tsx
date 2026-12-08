@@ -38,6 +38,9 @@ import {
   reviewDue,
 } from './data/ladder'
 import type { LadderState, MedalDef, MedalShape } from './data/ladder'
+// 拆数/补数题列式显示（2026-12-07）：只读 explain + visual 推导列式，不改题库
+import { equationFor } from './data/equation'
+import type { EquationDisplay } from './data/equation'
 import {
   clearLocalLearningProgress,
   loadLadderState,
@@ -261,8 +264,24 @@ function PreviewBanner({ preview }: { preview: boolean }) {
   )
 }
 
+// ---------- 拆数/补数题列式显示（2026-12-07）：explain 首句可推导且验算通过的
+//   拆数/补数题，数字卡片改画成正常加减法列式（如 9 - 4 = ?）；推导不出或验算
+//   失败的题 equationFor 返回 null，走原卡片。列式只显示不朗读：朗读只读
+//   story + question（toggleSpeak），故此处 aria-hidden。
+function EquationVisual({ eq, qid }: { eq: EquationDisplay; qid: string }) {
+  return (
+    <div className="visual-equation" data-testid="visual-equation" data-question={qid} aria-hidden="true">
+      {eq.tokens.map((t, i) => (
+        <span key={i} className={t === '?' ? 'eq-token eq-ask' : 'eq-token'}>
+          {t}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 // ---------- 图示渲染：全部用代码渲染的 emoji / 数字卡片，无外网图片 ----------
-function Visual({ q }: { q: Question }) {
+function VisualBody({ q }: { q: Question }) {
   const v = q.visual
   if (v.type === 'text') {
     return <div className="visual-text">{v.text}</div>
@@ -314,6 +333,8 @@ function Visual({ q }: { q: Question }) {
     )
   }
   if (v.type === 'numbers') {
+    const eq = equationFor(q)
+    if (eq) return <EquationVisual eq={eq} qid={q.id} />
     return (
       <div className="visual-numbers">
         {v.items.map((n, i) => (
@@ -325,6 +346,8 @@ function Visual({ q }: { q: Question }) {
     )
   }
   // sequence
+  const eq = equationFor(q)
+  if (eq) return <EquationVisual eq={eq} qid={q.id} />
   return (
     <div className="visual-numbers">
       {v.items.map((n, i) => (
@@ -334,6 +357,527 @@ function Visual({ q }: { q: Question }) {
       ))}
     </div>
   )
+}
+
+// ---------- 数学侧第 1 批配图（$0，SVG/代码画；评估报告 §3 第 1 批） ----------
+// 只动显示层：不改 story/question/options/answer/explain/level。图形、彩色箱、
+// 钟面、箭头、罗盘、路线图、影子、日历条、面额图一律代码精确画，不用 AI 生成
+// （AI 画不准边数/颜色/指针/拓扑，画错即误导）；地点/活动靠数据里的 emoji 前缀。
+// 选项文字本身不改（前缀已在数据里），“选择了”朗读仍走 stripEmoji 后的文本。
+// 已带 emoji 前缀的选项（🔴 红箱子、💎宝石堆……）识别通道已有，纯 emoji 选项
+// 本身就是图：OptionArt 对这两类只显示原文，不再叠加。
+
+const MATH_SHAPE_FILL = '#74c0fc'
+const MATH_SHAPE_STROKE = '#1971c2'
+
+// P1-1 图形名（M08）：12 张 SVG；大三角形/大正方形/大圆形复用同一形、只放大。
+// '变成三角形/变成正方形/还是长方形'（M08-Q17）同样指名图形，一并配图。
+type MathShapeKind = 'triangle' | 'equilateral' | 'right' | 'tipUp' | 'tipDown' | 'tipRight' | 'square' | 'rectangle' | 'circle' | 'semicircle' | 'pentagon'
+const MATH_SHAPE_KIND: Record<string, MathShapeKind> = {
+  '三角形': 'triangle', '等边三角形': 'equilateral', '直角三角形': 'right',
+  '尖尖朝上的三角形': 'tipUp', '尖尖朝下的三角形': 'tipDown', '尖尖朝右的三角形': 'tipRight',
+  '正方形': 'square', '长方形': 'rectangle', '圆形': 'circle', '半圆形': 'semicircle', '五边形': 'pentagon',
+  '变成三角形': 'triangle', '变成正方形': 'square', '还是长方形': 'rectangle',
+  '大三角形': 'triangle', '大正方形': 'square', '大圆形': 'circle',
+}
+const MATH_SHAPE_BIG = new Set(['大三角形', '大正方形', '大圆形'])
+
+function ShapeArt({ kind, big }: { kind: MathShapeKind; big?: boolean }) {
+  const s = big ? 60 : 48
+  return (
+    <svg className="option-art-svg" data-testid="option-art-shape" data-kind={kind} width={s} height={s} viewBox="0 0 64 64" aria-hidden="true">
+      {kind === 'triangle' && <polygon points="32,8 58,54 6,54" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />}
+      {kind === 'equilateral' && (
+        <g>
+          <polygon points="32,8 58,54 6,54" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />
+          {/* 等边记号：三边中点各一短划，三边等长 */}
+          <line x1="42.4" y1="32.5" x2="47.6" y2="29.5" stroke={MATH_SHAPE_STROKE} strokeWidth="2" />
+          <line x1="32" y1="51" x2="32" y2="57" stroke={MATH_SHAPE_STROKE} strokeWidth="2" />
+          <line x1="21.6" y1="29.5" x2="16.4" y2="32.5" stroke={MATH_SHAPE_STROKE} strokeWidth="2" />
+        </g>
+      )}
+      {kind === 'right' && (
+        <g>
+          <polygon points="14,12 14,52 54,52" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />
+          <path d="M14,44 L22,44 L22,52" fill="none" stroke={MATH_SHAPE_STROKE} strokeWidth="2" />
+        </g>
+      )}
+      {kind === 'tipUp' && <polygon points="32,6 46,56 18,56" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />}
+      {kind === 'tipDown' && <polygon points="32,58 46,8 18,8" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />}
+      {kind === 'tipRight' && <polygon points="8,32 56,16 56,48" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />}
+      {kind === 'square' && <rect x="13" y="13" width="38" height="38" rx="3" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" />}
+      {kind === 'rectangle' && <rect x="7" y="19" width="50" height="26" rx="3" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" />}
+      {kind === 'circle' && <circle cx="32" cy="32" r="23" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" />}
+      {kind === 'semicircle' && <path d="M9,42 A23,23 0 0 1 55,42 Z" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />}
+      {kind === 'pentagon' && <polygon points="32,7 56,25 47,55 17,55 8,25" fill={MATH_SHAPE_FILL} stroke={MATH_SHAPE_STROKE} strokeWidth="3" strokeLinejoin="round" />}
+    </svg>
+  )
+}
+
+// P1-2 彩色箱子/盒子/山洞/袋子（M10 + M08-Q23/Q27/Q39）：24 个 SVG 变体，
+// 参数化画——颜色（红/蓝/绿/黄）× 容器（箱/盒/山洞/袋）× 造型（圆/方/三角），
+// 大/小只改尺寸；M04 同类选项已有 🔴🟢🔵🟡 emoji 前缀，不重复做（见 OptionArt 的守门）。
+const MATH_CONTAINER_COLORS: Record<string, string> = { '红': '#e03131', '蓝': '#1971c2', '绿': '#2f9e44', '黄': '#fab005' }
+interface ContainerSpec { colorName: string; color: string; kind: 'crate' | 'box' | 'cave' | 'bag' | 'disc'; shape: 'circle' | 'square' | 'triangle' | null; big: boolean }
+function parseContainer(text: string): ContainerSpec | null {
+  const bag = /^(红|蓝)袋子 \d+ 颗$/.exec(text)
+  if (bag) return { colorName: bag[1], color: MATH_CONTAINER_COLORS[bag[1]], kind: 'bag', shape: null, big: false }
+  const m = /^(大|小)?(红|蓝|绿|黄)(圆|圆形|方|正方形|三角)?(箱子|盒子|山洞)?$/.exec(text)
+  if (!m) return null
+  const [, size, colorName, shapeName, kindName] = m
+  if (!kindName && !shapeName) return null
+  const shape = shapeName === '圆' || shapeName === '圆形' ? 'circle' : shapeName === '方' || shapeName === '正方形' ? 'square' : shapeName === '三角' ? 'triangle' : null
+  const kind = kindName === '山洞' ? 'cave' : kindName === '盒子' ? 'box' : kindName === '箱子' ? 'crate' : 'disc'
+  return { colorName, color: MATH_CONTAINER_COLORS[colorName], kind, shape, big: size === '大' }
+}
+function ContainerArt({ spec }: { spec: ContainerSpec }) {
+  const { color, kind, shape, big } = spec
+  const s = big ? 60 : 48
+  const emblem =
+    shape === 'circle' ? <circle cx="32" cy="40" r="9" fill="#ffffff" opacity="0.9" />
+    : shape === 'square' ? <rect x="24" y="32" width="16" height="16" rx="2" fill="#ffffff" opacity="0.9" />
+    : shape === 'triangle' ? <polygon points="32,31 41,47 23,47" fill="#ffffff" opacity="0.9" />
+    : null
+  return (
+    <svg className="option-art-svg" data-testid="option-art-container" data-kind={kind} data-color={spec.colorName} data-shape={shape ?? ''} width={s} height={s} viewBox="0 0 64 64" aria-hidden="true">
+      {kind === 'crate' && (
+        <g>
+          <rect x="10" y="16" width="44" height="10" rx="2" fill={color} stroke="#343a40" strokeWidth="2" />
+          <rect x="12" y="26" width="40" height="28" rx="2" fill={color} stroke="#343a40" strokeWidth="2" />
+          {emblem}
+        </g>
+      )}
+      {kind === 'box' && (
+        <g>
+          <rect x="12" y="16" width="40" height="8" rx="2" fill={color} stroke="#343a40" strokeWidth="2" />
+          <rect x="14" y="24" width="36" height="30" rx="2" fill={color} stroke="#343a40" strokeWidth="2" />
+          <rect x="29" y="16" width="6" height="38" fill="#ffffff" opacity="0.85" />
+        </g>
+      )}
+      {kind === 'cave' && (
+        <g>
+          <path d="M6,56 L32,10 L58,56 Z" fill={color} stroke="#343a40" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M23,56 L23,38 A9,9 0 0 1 41,38 L41,56 Z" fill="#343a40" />
+        </g>
+      )}
+      {kind === 'bag' && (
+        <g>
+          <rect x="27" y="8" width="10" height="6" rx="2" fill={color} stroke="#343a40" strokeWidth="2" />
+          <path d="M25,14 L39,14 L45,28 L47,46 A6,6 0 0 1 41,52 L23,52 A6,6 0 0 1 17,46 L19,28 Z" fill={color} stroke="#343a40" strokeWidth="2" strokeLinejoin="round" />
+        </g>
+      )}
+      {kind === 'disc' && (
+        <g fill={color} stroke="#343a40" strokeWidth="2">
+          {shape === 'circle' && <circle cx="32" cy="32" r={big ? 24 : 14} />}
+          {shape === 'square' && <rect x={big ? 10 : 19} y={big ? 10 : 19} width={big ? 44 : 26} height={big ? 44 : 26} rx="2" />}
+          {shape === 'triangle' && <polygon points={big ? '32,8 56,54 8,54' : '32,18 46,46 18,46'} />}
+        </g>
+      )}
+    </svg>
+  )
+}
+
+// P1-3 钟面（M07）：1 个组件，按选项时刻动态画指针，覆盖全部 26 种“X 点 Y 分”选项。
+const TIME_RE = /^(?:上午|中午|下午|晚上)?\s*(\d+) 点(?:\s*(\d+) 分|半)?$/
+function parseTimeOfDay(text: string): { hour: number; minute: number } | null {
+  const m = TIME_RE.exec(text)
+  if (!m) return null
+  const minute = m[2] !== undefined ? Number(m[2]) : /半$/.test(text) ? 30 : 0
+  if (minute >= 60) return null
+  return { hour: Number(m[1]) % 12, minute }
+}
+function ClockArt({ hour, minute }: { hour: number; minute: number }) {
+  const rad = (deg: number) => ((deg - 90) * Math.PI) / 180
+  const minAngle = minute * 6
+  const hourAngle = (hour + minute / 60) * 30
+  const hx = 36 + 15 * Math.cos(rad(hourAngle))
+  const hy = 36 + 15 * Math.sin(rad(hourAngle))
+  const mx = 36 + 23 * Math.cos(rad(minAngle))
+  const my = 36 + 23 * Math.sin(rad(minAngle))
+  return (
+    <svg className="option-art-svg" data-testid="option-art-clock" data-hour={hour} data-minute={minute} width={56} height={56} viewBox="0 0 72 72" aria-hidden="true">
+      <circle cx="36" cy="36" r="32" fill="#ffffff" stroke="#1971c2" strokeWidth="3" />
+      {Array.from({ length: 12 }, (_, i) => {
+        const a = rad(i * 30)
+        return <line key={i} x1={36 + 27 * Math.cos(a)} y1={36 + 27 * Math.sin(a)} x2={36 + 30 * Math.cos(a)} y2={36 + 30 * Math.sin(a)} stroke="#1971c2" strokeWidth={i % 3 === 0 ? 3 : 1.5} />
+      })}
+      <text x="36" y="13" textAnchor="middle" fontSize="10" fontWeight="700" fill="#1971c2">12</text>
+      <text x="63" y="40" textAnchor="middle" fontSize="10" fontWeight="700" fill="#1971c2">3</text>
+      <text x="36" y="65" textAnchor="middle" fontSize="10" fontWeight="700" fill="#1971c2">6</text>
+      <text x="9" y="40" textAnchor="middle" fontSize="10" fontWeight="700" fill="#1971c2">9</text>
+      <line x1="36" y1="36" x2={hx} y2={hy} stroke="#1971c2" strokeWidth="4" strokeLinecap="round" />
+      <line x1="36" y1="36" x2={mx} y2={my} stroke="#e67700" strokeWidth="2.5" strokeLinecap="round" />
+      <circle cx="36" cy="36" r="3" fill="#1971c2" />
+    </svg>
+  )
+}
+
+// P1-4 方向箭头 + 罗盘（M02/M08）：方向词用现有 →↑←↓↖↗↙↘ 字形放大画；
+// 东/南/西/北用 1 张共享罗盘 SVG（中文 北/东/南/西 + 指向针）。
+const MATH_ARROW_GLYPHS: Record<string, string> = {
+  '向左': '←', '朝左': '←', '左边': '←',
+  '向右': '→', '朝右': '→', '右边': '→',
+  '向上': '↑', '朝上': '↑', '上面': '↑',
+  '向下': '↓', '朝下': '↓', '下面': '↓',
+  '左上方': '↖', '右上方': '↗', '左下方': '↙', '右下方': '↘',
+  '前面': '↑', '后面': '↓',
+  '右上角': '↗', '右下角': '↘', '左下角': '↙',
+}
+const MATH_COMPASS_DIRS: Record<string, 'N' | 'E' | 'S' | 'W'> = { '北方': 'N', '东方': 'E', '南方': 'S', '西方': 'W' }
+function CompassArt({ dir }: { dir: 'N' | 'E' | 'S' | 'W' }) {
+  const angle = dir === 'N' ? 0 : dir === 'E' ? 90 : dir === 'S' ? 180 : 270
+  return (
+    <svg className="option-art-svg" data-testid="option-art-compass" data-dir={dir} width={56} height={56} viewBox="0 0 72 72" aria-hidden="true">
+      <circle cx="36" cy="36" r="31" fill="#ffffff" stroke="#1971c2" strokeWidth="3" />
+      <text x="36" y="13" textAnchor="middle" fontSize="11" fontWeight="800" fill="#1971c2">北</text>
+      <text x="63" y="40" textAnchor="middle" fontSize="11" fontWeight="800" fill="#1971c2">东</text>
+      <text x="36" y="65" textAnchor="middle" fontSize="11" fontWeight="800" fill="#1971c2">南</text>
+      <text x="9" y="40" textAnchor="middle" fontSize="11" fontWeight="800" fill="#1971c2">西</text>
+      <g transform={`rotate(${angle} 36 36)`}>
+        <polygon points="36,14 41,36 36,32 31,36" fill="#e03131" />
+        <polygon points="36,58 41,36 36,40 31,36" fill="#adb5bd" />
+      </g>
+      <circle cx="36" cy="36" r="3.5" fill="#1971c2" />
+    </svg>
+  )
+}
+
+// P1-5 分类标准图标（M08-Q02/Q05）：按颜色分（三个色块）、按大小分（大/小圆）、按形状分（三角/方/圆）。
+const MATH_CLASS_KIND: Record<string, 'color' | 'size' | 'shape'> = { '按颜色分': 'color', '按大小分': 'size', '按形状分': 'shape' }
+function ClassIconArt({ kind }: { kind: 'color' | 'size' | 'shape' }) {
+  return (
+    <svg className="option-art-svg" data-testid="option-art-class" data-kind={kind} width={64} height={32} viewBox="0 0 64 32" aria-hidden="true">
+      {kind === 'color' && (
+        <g>
+          <rect x="5" y="6" width="15" height="20" rx="3" fill="#e03131" />
+          <rect x="25" y="6" width="15" height="20" rx="3" fill="#1971c2" />
+          <rect x="45" y="6" width="15" height="20" rx="3" fill="#2f9e44" />
+        </g>
+      )}
+      {kind === 'size' && (
+        <g fill="#9775fa">
+          <circle cx="20" cy="16" r="11" />
+          <circle cx="47" cy="20" r="6" />
+        </g>
+      )}
+      {kind === 'shape' && (
+        <g fill="#ffa94d" stroke="#e67700" strokeWidth="1.5" strokeLinejoin="round">
+          <polygon points="4,26 14,8 24,26" />
+          <rect x="28" y="10" width="15" height="15" rx="2" />
+          <circle cx="53" cy="18" r="8" />
+        </g>
+      )}
+    </svg>
+  )
+}
+
+// P2-4 纸币/硬币组合（M06-Q03/Q07/Q19）：5 张共享面额图（20/10/5 元纸币、
+// 1 元硬币、5 角硬币），按选项逐段解析拼成一摞钱；不是每选项一张图。
+// 只认“全由面额段 + 加组成”的选项（结果句如“帽子 39 元加围巾 26 元”不含纸币/硬币，不匹配）。
+const CN_NUM_MAP: Record<string, number> = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 }
+interface MoneyDenom { label: string; kind: 'bill' | 'coin' }
+function parseMoneyDenoms(text: string): MoneyDenom[] | null {
+  if (!/纸币|硬币/.test(text)) return null
+  const out: MoneyDenom[] = []
+  for (const part of text.split('加')) {
+    const p = part.trim()
+    const arabic = /^(\d+)\s*(元|角)(纸币|硬币)$/.exec(p)
+    if (arabic) {
+      out.push({ label: `${arabic[1]}${arabic[2]}`, kind: arabic[3] === '纸币' ? 'bill' : 'coin' })
+      continue
+    }
+    const cn = /^([一二两三四五六七八九十])(张|枚)\s*(\d+)\s*(元|角)(纸币|硬币)$/.exec(p)
+    if (cn) {
+      for (let k = 0; k < CN_NUM_MAP[cn[1]]; k++) out.push({ label: `${cn[3]}${cn[4]}`, kind: cn[5] === '纸币' ? 'bill' : 'coin' })
+      continue
+    }
+    return null
+  }
+  return out.length > 0 ? out : null
+}
+
+// 选项位置牌（与空间版 OPT_ICONS 一致）：按显示位置固定的动物图标，
+// 图标跟位置不跟内容（洗牌后第 1 个位置永远是 🐰，哪怕内容换了）；
+// 是位置标记，不是选项内容的图示。网页版互动选项此前没有 A–D 字母牌
+// （字母只在打印清单里），这里是新增位置牌。
+const MATH_OPT_ICONS = ['🐰', '🐶', '🐱', '🐼']
+
+// 选项配图总入口：只给裸文字选项配图；已带 emoji 前缀 / 纯 emoji 的只显示原文。
+function OptionArt({ text }: { text: string }) {
+  const stripped = stripEmoji(text)
+  if (stripped !== text || stripped === '') return <span className="option-art-label">{text}</span>
+  const money = parseMoneyDenoms(stripped)
+  if (money) {
+    return (
+      <span className="option-art">
+        <span className="money-stack" data-testid="option-art-money" data-denoms={money.map((d) => d.label).join(',')}>
+          {money.map((d, i) => (d.kind === 'bill' ? <span key={i} className="money-bill">{d.label}</span> : <span key={i} className="money-coin">{d.label}</span>))}
+        </span>
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
+  const time = parseTimeOfDay(stripped)
+  if (time) {
+    return (
+      <span className="option-art">
+        <ClockArt hour={time.hour} minute={time.minute} />
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
+  const shapeKind = MATH_SHAPE_KIND[stripped]
+  if (shapeKind) {
+    return (
+      <span className="option-art">
+        <ShapeArt kind={shapeKind} big={MATH_SHAPE_BIG.has(stripped)} />
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
+  const container = parseContainer(stripped)
+  if (container) {
+    return (
+      <span className="option-art">
+        <ContainerArt spec={container} />
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
+  const arrow = MATH_ARROW_GLYPHS[stripped]
+  if (arrow) {
+    return (
+      <span className="option-art">
+        <span className="option-art-arrow" data-testid="option-art-arrow" aria-hidden="true">{arrow}</span>
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
+  const compass = MATH_COMPASS_DIRS[stripped]
+  if (compass) {
+    return (
+      <span className="option-art">
+        <CompassArt dir={compass} />
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
+  const cls = MATH_CLASS_KIND[stripped]
+  if (cls) {
+    return (
+      <span className="option-art">
+        <ClassIconArt kind={cls} />
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
+  return <span className="option-art-label">{text}</span>
+}
+
+// S-1 路线图（M02-Q05/Q09/Q16/Q18/Q30，5 张）：题干 visual.text 的路线清单
+// 画成分叉地图——每条路线一行，起点 🧭 共用一列、节点连线；节点 emoji 与
+// “死路”等后缀照原文显示，不编造拓扑（数据本身就是线性链）。M04-Q37 的
+// 路线在格子图上（S-3 已有格子图，0 新增），不在此列。
+const ROUTE_MAP_IDS = new Set(['M02-Q05', 'M02-Q09', 'M02-Q16', 'M02-Q18', 'M02-Q30'])
+function RouteMap({ q }: { q: Question }) {
+  const text = q.visual.type === 'text' ? q.visual.text : ''
+  const routes = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const idx = line.indexOf('：')
+      const label = idx >= 0 ? line.slice(0, idx).trim() : ''
+      const rest = idx >= 0 ? line.slice(idx + 1) : line
+      const nodes = rest
+        .split('→')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => {
+          const parts = s.split(/\s+/)
+          return { emoji: parts[0], note: parts.slice(1).join(' ') }
+        })
+      return { label, nodes }
+    })
+    .filter((r) => r.nodes.length > 0)
+  const maxNodes = Math.max(...routes.map((r) => r.nodes.length))
+  const W = 64 + maxNodes * 58
+  const H = routes.length * 62 + 16
+  return (
+    <div className="route-map" data-testid="route-map" data-question={q.id}>
+      <svg width="100%" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="路线图">
+        {routes.map((r, ri) => {
+          const y = 40 + ri * 62
+          return (
+            <g key={ri}>
+              <text x="8" y={y + 6} fontSize="16" fontWeight="800" fill="#1971c2">{r.label}</text>
+              {r.nodes.map((n, ni) => {
+                const x = 64 + ni * 58
+                return (
+                  <g key={ni}>
+                    {ni > 0 && <line x1={x - 38} y1={y} x2={x - 20} y2={y} stroke="#adb5bd" strokeWidth="3" />}
+                    <circle cx={x} cy={y} r="20" fill="#ffffff" stroke="#dbeafe" strokeWidth="2" />
+                    <text x={x} y={y + 1} textAnchor="middle" dominantBaseline="central" fontSize="22">{n.emoji}</text>
+                    {n.note && <text x={x} y={y + 30} textAnchor="middle" fontSize="12" fontWeight="700" fill="#e67700">{n.note}</text>}
+                  </g>
+                )
+              })}
+            </g>
+          )
+        })}
+      </svg>
+    </div>
+  )
+}
+
+// S-2 影子轮廓（M08-Q03/Q07，6 个 SVG 剪影）：钥匙/雨伞/叉子、小船/小汽车/房子，
+// 全部画成深灰剪影（不是 emoji 彩图），任务才是“找影子”；顺序与 visual.text 一致。
+type ShadowKind = 'key' | 'umbrella' | 'fork' | 'car' | 'boat' | 'house'
+const MATH_SHADOWS: Record<string, { target: string; targetName: string; shadows: ShadowKind[] }> = {
+  'M08-Q03': { target: '🔑', targetName: '钥匙', shadows: ['key', 'umbrella', 'fork'] },
+  'M08-Q07': { target: '⛵', targetName: '小船', shadows: ['car', 'boat', 'house'] },
+}
+function ShadowArt({ kind }: { kind: ShadowKind }) {
+  const fill = '#495057'
+  return (
+    <svg className="shadow-svg" data-testid="shadow-art" data-kind={kind} width={64} height={64} viewBox="0 0 64 64" aria-hidden="true">
+      {kind === 'key' && (
+        <g fill={fill}>
+          <circle cx="20" cy="20" r="11" fill="none" stroke={fill} strokeWidth="7" />
+          <rect x="28" y="17" width="28" height="6" rx="2" />
+          <rect x="42" y="23" width="4" height="9" />
+          <rect x="50" y="23" width="4" height="7" />
+        </g>
+      )}
+      {kind === 'umbrella' && (
+        <g fill={fill}>
+          <path d="M6,32 A26,22 0 0 1 58,32 Z" />
+          <rect x="30" y="32" width="4" height="22" rx="2" />
+          <path d="M32,50 L32,56 Q32,60 28,60" fill="none" stroke={fill} strokeWidth="4" strokeLinecap="round" />
+        </g>
+      )}
+      {kind === 'fork' && (
+        <g fill={fill}>
+          <rect x="16" y="8" width="5" height="16" rx="2" />
+          <rect x="25" y="8" width="5" height="16" rx="2" />
+          <rect x="34" y="8" width="5" height="16" rx="2" />
+          <rect x="43" y="8" width="5" height="16" rx="2" />
+          <rect x="16" y="22" width="32" height="8" rx="2" />
+          <rect x="28" y="30" width="8" height="26" rx="3" />
+        </g>
+      )}
+      {kind === 'car' && (
+        <g fill={fill}>
+          <path d="M20,30 L24,18 Q25,15 28,15 L42,15 Q45,15 46,18 L50,30 Z" />
+          <rect x="8" y="30" width="48" height="13" rx="6" />
+          <circle cx="20" cy="45" r="6" />
+          <circle cx="44" cy="45" r="6" />
+          <circle cx="20" cy="45" r="2" fill="#f8fbff" />
+          <circle cx="44" cy="45" r="2" fill="#f8fbff" />
+        </g>
+      )}
+      {kind === 'boat' && (
+        <g fill={fill}>
+          <polygon points="33,10 33,36 52,36" />
+          <rect x="31" y="10" width="2" height="28" />
+          <path d="M8,40 L56,40 L48,54 L16,54 Z" />
+        </g>
+      )}
+      {kind === 'house' && (
+        <g>
+          <polygon points="8,30 32,10 56,30" fill={fill} />
+          <rect x="14" y="30" width="36" height="24" rx="2" fill={fill} />
+          <rect x="28" y="42" width="8" height="12" fill="#f8fbff" />
+        </g>
+      )}
+    </svg>
+  )
+}
+function ShadowVisual({ q }: { q: Question }) {
+  const def = MATH_SHADOWS[q.id]
+  if (!def) return null
+  return (
+    <div className="shadow-visual" data-testid="shadow-visual" data-question={q.id}>
+      <div className="shadow-target">
+        <span className="shadow-target-emoji">{def.target}</span>
+        <span>{def.targetName}</span>
+      </div>
+      <div className="shadow-row">
+        {def.shadows.map((s, i) => (
+          <div key={s} className="shadow-cell" data-testid="shadow-cell" data-shadow={s}>
+            <ShadowArt kind={s} />
+            <div className="shadow-cell-label">第 {i + 1} 个影子</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// S-4 日历条（M07 日期题，1 个组件）：从 story 解析参考日（今天/明天 X 号星期Y），
+// 画 7 天“日期—星期”对照条；只标“今天/明天”，不标答案（标答案等于泄题）。
+// 只有星期、无日期的题（M07-Q22）画一..日的星期条。
+const MATH_WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
+function CalendarStrip({ q }: { q: Question }) {
+  let refDay: number | null = null
+  let refWeekday: number | null = null
+  let refLabel = '今天'
+  const mToday = /今天是\s*(\d+)\s*号星期([日一二三四五六])/.exec(q.story)
+  const mTomorrow = /明天是\s*(\d+)\s*号星期([日一二三四五六])/.exec(q.story)
+  const mWeekdayOnly = /今天是星期([日一二三四五六])/.exec(q.story)
+  if (mToday) {
+    refDay = Number(mToday[1])
+    refWeekday = MATH_WEEKDAYS.indexOf(mToday[2])
+    refLabel = '今天'
+  } else if (mTomorrow) {
+    refDay = Number(mTomorrow[1])
+    refWeekday = MATH_WEEKDAYS.indexOf(mTomorrow[2])
+    refLabel = '明天'
+  } else if (mWeekdayOnly) {
+    refWeekday = MATH_WEEKDAYS.indexOf(mWeekdayOnly[1])
+    refLabel = '今天'
+  } else {
+    return null
+  }
+  const cells: { day: number | null; weekday: number; mark: string | null }[] = []
+  if (refDay !== null && refWeekday !== null) {
+    const start = Math.max(1, refDay - 3)
+    for (let d = start; d < start + 7; d++) {
+      const wd = (((refWeekday + (d - refDay)) % 7) + 7) % 7
+      cells.push({ day: d, weekday: wd, mark: d === refDay ? refLabel : null })
+    }
+  } else if (refWeekday !== null) {
+    for (const wd of [1, 2, 3, 4, 5, 6, 0]) cells.push({ day: null, weekday: wd, mark: wd === refWeekday ? refLabel : null })
+  }
+  return (
+    <div className="calendar-strip" data-testid="calendar-strip" data-question={q.id}>
+      {cells.map((c, i) => (
+        <div key={i} className={'cal-cell' + (c.mark ? ' today' : '')}>
+          <div className="cal-day">{c.day !== null ? `${c.day}号` : '·'}</div>
+          <div className="cal-week">星期{MATH_WEEKDAYS[c.weekday]}</div>
+          {c.mark && <div className="cal-mark">{c.mark}</div>}
+        </div>
+      ))}
+    </div>
+  )
+}
+function isDateQuestion(q: Question): boolean {
+  return q.options.some((o) => /号|星期/.test(stripEmoji(o)))
+}
+
+// ---------- 图示渲染入口：S-1/S-2/S-4 升级在原图示之上分流，其余走原 VisualBody ----------
+function Visual({ q }: { q: Question }) {
+  if (q.visual.type === 'text' && ROUTE_MAP_IDS.has(q.id)) return <RouteMap q={q} />
+  if (q.visual.type === 'text' && MATH_SHADOWS[q.id]) return <ShadowVisual q={q} />
+  if (q.module === 7 && isDateQuestion(q)) {
+    return (
+      <>
+        <CalendarStrip q={q} />
+        <VisualBody q={q} />
+      </>
+    )
+  }
+  return <VisualBody q={q} />
 }
 
 // ---------- 顶部导航（所有宽度都显示；答题页与打印页不渲染） ----------
@@ -1043,6 +1587,12 @@ export default function App() {
     const q = ladderQuestionById(def.questionIds[magicPos])
     if (!q) return
     setMagicPicked(i)
+    // 魔法关卡点选也读“选择了X”（与空间版 builder 三点同步版一致，单次调用）：
+    // 答对 [选择了X, 表扬语, 讲解]，答错 [选择了X, magic-wrong, hint]。
+    // 魔法题全是纯数字选项，pickedText 恒非空，head 恒为 1 段，守门照写。
+    const pickedWord = stripEmoji(q.options[i])
+    const pickedText = pickedWord ? `选择了${pickedWord}` : ''
+    const head = pickedText ? [pickedText] : []
     if (i === q.answer) {
       const newPraise = PRAISES[Math.floor(Math.random() * PRAISES.length)]
       setMagicSolved(true)
@@ -1050,7 +1600,7 @@ export default function App() {
       setMagicDone((prev) => ({ ...prev, [q.id]: true }))
       if (speechSupported) {
         setSpeaking(true)
-        void speakSegments([stripEmoji(newPraise), q.explain], {
+        void speakSegments([...head, stripEmoji(newPraise), q.explain], {
           onEnd: () => setSpeaking(false),
         })
       }
@@ -1058,7 +1608,7 @@ export default function App() {
       setMagicWrong(true)
       if (speechSupported) {
         setSpeaking(true)
-        void speakSegments([MAGIC_COPY['magic-wrong'], q.hint], {
+        void speakSegments([...head, MAGIC_COPY['magic-wrong'], q.hint], {
           onEnd: () => setSpeaking(false),
         })
       }
@@ -1415,6 +1965,18 @@ export default function App() {
     const isLadder = view.name === 'ladder-quiz'
     const isWrongReview = view.name === 'wrong-review'
     setPicked(i)
+    // 数学侧点选朗读（与空间版 builder 三点同步版一致，单次调用）：
+    // 点选后判定反馈同一 speakSegments 调用，首段为“选择了X”
+    // （X = stripEmoji(选项文字)）；答对 [选择了X, 表扬语, 讲解]
+    // （岛题/错题重练追加“加 1 颗星星”），答错 [选择了X, 再想一想。,
+    // 答错了，正确答案是 X。, 讲解]。纯 emoji 选项 strip 后为空字符串，
+    // head 为空、跳过该段，只留视觉高亮，判定反馈照常读。
+    // 单次调用而不是“先读一次、再读反馈”两次调用：speakSegments 开头
+    // 会停掉上一轮朗读，两次同步调用会立刻打断前置段，前置段一句都
+    // 播不出来——空间版实测序列也是首段一次“选择了X”。
+    const pickedWord = stripEmoji(quizQ.options[i])
+    const pickedText = pickedWord ? `选择了${pickedWord}` : ''
+    const head = pickedText ? [pickedText] : []
     if (i === quizQ.answer) {
       // 新版讲解不以“答对”开头，表扬语直接从中性 PRAISES 里抽，不再过滤；
       // 朗读后缀与显示行统一为中性“加 1 颗星星”（练功房/阶梯不设星星，不读不显示后缀）。
@@ -1435,14 +1997,18 @@ export default function App() {
       }
       // 反馈自动朗读：走新语音模块（云音频优先、系统语音兜底），与题目朗读
       // 共用 speaking 状态；speakSegments 开头先停掉正在读的题目，不重叠。
-      // 读的就是屏幕反馈区文字，分段顺序播：表扬语 → 讲解（+ 岛内/错题重练“加 1 颗星星”）；
-      // 任一段全链失败则该段跳过、继续下一段，不整段静默。
+      // 读的就是屏幕反馈区文字，分段顺序播：选择了X → 表扬语 → 讲解
+      // （+ 岛内/错题重练“加 1 颗星星”）；任一段全链失败则该段跳过、
+      // 继续下一段，不整段静默。
       if (speechSupported) {
         setSpeaking(true)
         void speakSegments(
-          isPractice || isLadder
-            ? [stripEmoji(newPraise), quizQ.explain]
-            : [stripEmoji(newPraise), quizQ.explain, '加 1 颗星星'],
+          [
+            ...head,
+            stripEmoji(newPraise),
+            quizQ.explain,
+            ...(isPractice || isLadder ? [] : ['加 1 颗星星']),
+          ],
           { onEnd: () => setSpeaking(false) },
         )
       }
@@ -1467,15 +2033,17 @@ export default function App() {
       } else {
         if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, false))
       }
-      // 读的就是屏幕反馈区文字，分两段顺序播：答错前缀 → 讲解。
-      // 注意：这里不套 stripEmoji——正确答案本身可能是 emoji（如 ⭕），去掉它会把答案读空；
+      // 读的就是屏幕反馈区文字，分段顺序播：选择了X → 再想一想。→ 答错前缀 → 讲解。
+      // “再想一想。”是口头缓和段（与空间版实测序列一致），不显示在反馈区；
+      // 注意：正确答案段不套 stripEmoji——正确答案本身可能是 emoji（如 ⭕），去掉它会把答案读空；
       // 讲解经核对不含 emoji（400 题 0 处），所以整句直接读。
       // 音频用原始 explain 的 hash（显示仍用 stripWrongPrefix 处理，两者正常情况下相同，
       // stripWrongPrefix 只是安全兜底：新版讲解不以“答对/太棒了”开头）。
+      // “选择了X”段只对所选选项去 emoji，正确答案段不动（见上）。
       if (speechSupported) {
         setSpeaking(true)
         void speakSegments(
-          [`答错了，正确答案是 ${quizQ.options[quizQ.answer]}。`, quizQ.explain],
+          [...head, '再想一想。', `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。`, quizQ.explain],
           { onEnd: () => setSpeaking(false) },
         )
       }
@@ -3044,7 +3612,7 @@ export default function App() {
               <Visual q={mq} />
               <p className="quiz-question">{mq.question}</p>
               <div className="options">
-                {morder.map((optIdx) => {
+                {morder.map((optIdx, pos) => {
                   const isAnswer = optIdx === mq.answer
                   const isPicked = magicPicked === optIdx
                   let cls = 'option'
@@ -3057,7 +3625,8 @@ export default function App() {
                       disabled={magicSolved}
                       onClick={() => magicPick(optIdx)}
                     >
-                      {mq.options[optIdx]}
+                      <span className="option-key" aria-hidden="true">{MATH_OPT_ICONS[pos]}</span>
+                      <span className="option-art-label">{mq.options[optIdx]}</span>
                     </button>
                   )
                 })}
@@ -3390,7 +3959,7 @@ export default function App() {
 
           <div className="quiz-side">
             <div className="options">
-              {order.map((optIdx) => {
+              {order.map((optIdx, pos) => {
                 const isAnswer = optIdx === q.answer
                 const isPicked = picked === optIdx
                 let cls = 'option'
@@ -3404,7 +3973,8 @@ export default function App() {
                     disabled={solved}
                     onClick={() => pickOption(optIdx)}
                   >
-                    {q.options[optIdx]}
+                    <span className="option-key" aria-hidden="true">{MATH_OPT_ICONS[pos]}</span>
+                    <OptionArt text={q.options[optIdx]} />
                   </button>
                 )
               })}

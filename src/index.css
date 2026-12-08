@@ -150,6 +150,17 @@ button:disabled { opacity: 0.55; cursor: default; }
   font-size: 36px; font-weight: 800; color: var(--blue-dark); padding: 4px 12px;
 }
 .num-card.num-ask { background: #fff3bf; border-color: var(--amber); color: #e67700; }
+/* ---- 拆数/补数题列式（2026-12-07）：数字、运算符号、=、? 齐全的一行算式； ---- */
+/* ---- “?” 沿用 num-ask 的琥珀底高亮；字号不小于原 num-card（36px，宽屏 40px） ---- */
+.visual-equation {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px;
+  margin: 12px 0; font-size: 36px; font-weight: 800; line-height: 1.2; color: var(--blue-dark);
+}
+.visual-equation .eq-token { padding: 4px 2px; }
+.visual-equation .eq-ask {
+  min-width: 68px; min-height: 68px; display: inline-flex; align-items: center; justify-content: center;
+  background: #fff3bf; border: 3px solid var(--amber); border-radius: 18px; color: #e67700; padding: 4px 12px;
+}
 .visual-text { font-size: 32px; font-weight: 700; line-height: 1.6; background: #f8fbff; border-radius: 22px; padding: 20px 14px; margin: 8px 0; white-space: pre-line; }
 
 /* ---- 格子图（藏宝图方向课） ---- */
@@ -364,6 +375,8 @@ button:focus-visible {
   .quiz-card .bond-tree-svg { max-width: 400px; }
   .visual-item { font-size: 56px; }
   .num-card { min-width: 76px; min-height: 76px; font-size: 40px; }
+  .visual-equation { font-size: 40px; }
+  .visual-equation .eq-ask { min-width: 76px; min-height: 76px; }
   .visual-grid td { width: 84px; height: 84px; font-size: 38px; }
 
   /* 家长页：正确率行与题清单放宽 */
@@ -401,7 +414,7 @@ button:focus-visible {
   .print-qh { font-size: 13pt; }
   .print-qid { color: #868e96; font-size: 9pt; font-weight: 400; }
   .print-story { font-size: 11pt; color: #333; margin: 4pt 0; line-height: 1.5; }
-  .print-q .visual-text, .print-q .visual-items, .print-q .visual-numbers {
+  .print-q .visual-text, .print-q .visual-items, .print-q .visual-numbers, .print-q .visual-equation {
     font-size: 16pt; text-align: center; background: #f8f9fa;
     border-radius: 4pt; padding: 4pt; margin: 4pt 0;
   }
@@ -417,6 +430,7 @@ button:focus-visible {
   .print-q .grid-astronaut { font-size: 12pt; }
   .print-q .grid-start-tag { font-size: 8pt; font-weight: 700; color: #000; }
   .print-q .num-card { display: inline-block; border: 1pt solid #adb5bd; border-radius: 4pt; padding: 1pt 6pt; margin: 0 2pt; font-size: 14pt; }
+  .print-q .visual-equation .eq-ask { min-width: 0; min-height: 0; border: 1pt solid #e67700; border-radius: 4pt; padding: 1pt 6pt; }
   .print-ques { font-size: 14pt; font-weight: 700; margin: 6pt 0; line-height: 1.5; }
   .print-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 4pt 12pt; margin: 4pt 0; }
   .print-opt { font-size: 12pt; line-height: 1.5; }
@@ -597,3 +611,36 @@ button:focus-visible {
   .magic-card { padding: 28px 32px; }
   .magic-slot .medal-icon { width: 64px; height: 64px; }
 }
+
+/* ---- 数学侧第 1 批配图（$0，SVG/代码画；评估报告 §3 第 1 批）---- */
+/* 只给选项/图示加图，不改题目文本；SVG 等比缩放，390px 下不溢出 */
+.option-art { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1; min-width: 0; }
+/* 选项位置牌（与空间版 OPT_ICONS 一致）：左置 keycap，图标跟显示位置不跟内容。
+   只在数学做题卡（排除习惯卡 data-testid="habit-quiz"）与魔法卡里出现；习惯岛选项不动。 */
+.quiz-card:not([data-testid='habit-quiz']) .options .option,
+.magic-card .options .option { display: flex; align-items: center; gap: 12px; text-align: left; }
+.quiz-card:not([data-testid='habit-quiz']) .options .option > .option-art-label,
+.magic-card .options .option > .option-art-label { flex: 1; min-width: 0; }
+.option-key { flex: none; width: 40px; height: 40px; border-radius: 12px; background: #e7f5ff; display: flex; align-items: center; justify-content: center; font-size: 22px; line-height: 1; }
+.magic-card .options .option-key { background: #e7f1ec; }
+.option-art-svg { display: block; }
+.option-art-label { line-height: 1.3; overflow-wrap: anywhere; text-align: center; }
+.option-art-arrow { font-size: 40px; line-height: 1; font-weight: 800; color: var(--blue-dark); }
+.money-stack { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; max-width: 100%; }
+.money-bill { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; height: 24px; padding: 0 6px; background: #d3f9d8; border: 2px solid #2f9e44; border-radius: 5px; font-size: 14px; font-weight: 800; color: #087f5b; }
+.money-coin { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 30px; padding: 0 4px; background: #ffe066; border: 2px solid #e67700; border-radius: 50%; font-size: 13px; font-weight: 800; color: #7a4a00; }
+.route-map { background: #f8fbff; border-radius: 22px; padding: 12px 8px; margin: 8px 0; overflow: hidden; }
+.route-map svg { display: block; width: 100%; height: auto; }
+.shadow-visual { background: #f8fbff; border-radius: 22px; padding: 16px 12px; margin: 8px 0; }
+.shadow-target { font-size: 26px; font-weight: 800; margin-bottom: 10px; }
+.shadow-target-emoji { font-size: 40px; margin-right: 8px; }
+.shadow-row { display: flex; justify-content: center; gap: 16px; flex-wrap: wrap; }
+.shadow-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.shadow-svg { display: block; }
+.shadow-cell-label { font-size: 16px; font-weight: 700; color: var(--muted); }
+.calendar-strip { display: flex; gap: 6px; margin: 8px 0; }
+.cal-cell { flex: 1 1 0; min-width: 0; background: #f8fbff; border: 2px solid #dbeafe; border-radius: 12px; padding: 6px 2px; text-align: center; }
+.cal-cell.today { background: #fff3bf; border-color: #e67700; }
+.cal-day { font-size: 17px; font-weight: 800; }
+.cal-week { font-size: 14px; color: var(--muted); }
+.cal-mark { font-size: 13px; font-weight: 800; color: #e67700; }

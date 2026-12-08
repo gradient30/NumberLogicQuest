@@ -183,9 +183,12 @@ async function currentQuestion(page) {
   return matches[0]
 }
 async function clickOptionText(page, text) {
-  // 精确文本匹配：hasText 是子串匹配（'5' 会命中 '15'），这里按完整文本点
+  // 精确文本匹配：hasText 是子串匹配（'5' 会命中 '15'），这里按完整文本点；
+  // 数学选项按钮开头有位置动物牌（🐰/🐶/🐱/🐼，aria-hidden），比对前先剥掉。
   await page.evaluate((t) => {
-    const b = [...document.querySelectorAll('.option')].find((x) => x.textContent.trim() === t)
+    const b = [...document.querySelectorAll('.option')].find(
+      (x) => x.textContent.trim().replace(/^[🐰🐶🐱🐼]/u, '') === t,
+    )
     if (!b) throw new Error('找不到选项: ' + t)
     b.click()
   }, text)
@@ -705,7 +708,8 @@ async function main() {
       const match = QUESTIONS_FULL.filter((q) => q.title === title && q.story === story && q.question === question)
       assert(match.length === 1, `答题页应唯一匹配一题，实际 ${match.length}（${title}）`)
       const optIdx = correct ? match[0].answer : (match[0].answer + 1) % match[0].options.length
-      await page.evaluate((t) => { const b = [...document.querySelectorAll('.option')].find((x) => x.textContent.trim() === t); b.click() }, match[0].options[optIdx])
+      // 数学选项按钮开头有位置动物牌（🐰/🐶/🐱/🐼，aria-hidden），比对前先剥掉
+      await page.evaluate((t) => { const b = [...document.querySelectorAll('.option')].find((x) => x.textContent.trim().replace(/^[🐰🐶🐱🐼]/u, '') === t); b.click() }, match[0].options[optIdx])
       await sleep(200)
     }
     const goNext = async () => {

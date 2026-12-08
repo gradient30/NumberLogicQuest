@@ -594,13 +594,25 @@ async function clickOptionText(page, text) {
   const opts = page.locator('.option')
   const n = await opts.count()
   for (let i = 0; i < n; i++) {
-    if ((await opts.nth(i).innerText()).trim() === text) {
+    // 数学选项按钮开头有位置动物牌（🐰/🐶/🐱/🐼，aria-hidden），比对前先剥掉；
+    // 用 textContent 而不用 innerText：flex 布局下 innerText 会在徽章与文字间插换行。
+    if ((await opts.nth(i).evaluate((el) => el.textContent)).trim().replace(/^[🐰🐶🐱🐼]/u, '') === text) {
       await opts.nth(i).click()
       await sleep(150)
       return
     }
   }
   throw new Error(`选项里找不到“${text}”`)
+}
+// “选择了X”文本口径：与 App.tsx stripEmoji 同款（去全部 emoji、压空白、trim）
+const stripEmoji = (s) =>
+  s
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+const pickedMathText = (opt) => {
+  const t = stripEmoji(opt)
+  return t ? `选择了${t}` : ''
 }
 async function spokenCount(page) {
   return page.evaluate(() => window.__spoken.length)
@@ -744,11 +756,13 @@ async function main() {
         assert(!/①|②|③|答案是|=/.test(tree.text), `反馈图仍有旧式文字：${tree.text}`)
         assert((await page.locator('.bond-step').count()) === 0, '不应再有旧式步骤卡片')
         await noOverflow(page, '反馈区 1280px')
-        const spoken = await waitSpoken(page, before, 2)
-        assert(spoken.length === 2, `答错反馈应读 2 段，实际 ${spoken.length} 段`)
-        assert(spoken[1].text === q1.explain, '答错反馈第 2 段应为 explain 原文')
+        const spoken = await waitSpoken(page, before, 4)
+        assert(spoken.length === 4, `答错反馈应读 4 段，实际 ${spoken.length} 段`)
+        assert(spoken[0].text === pickedMathText(q1.options.find((o, i) => i !== q1.answer)), `答错反馈第 1 段应为选择了：${spoken[0].text}`)
+        assert(spoken[1].text === '再想一想。', `答错反馈第 2 段应为再想一想：${spoken[1].text}`)
+        assert(spoken[3].text === q1.explain, '答错反馈第 4 段应为 explain 原文')
         assert(!spoken.some((s) => /分解图|①|②|③/.test(s.text)), `朗读混入图示文字：${JSON.stringify(spoken.map((s) => s.text))}`)
-        return `首页无溢出；答错反馈图为 diamond 单张树（10→1、9→10），第 1 题 ${q1.id}，朗读 2 段且无图示文字`
+        return `首页无溢出；答错反馈图为 diamond 单张树（10→1、9→10），第 1 题 ${q1.id}，朗读 4 段且无图示文字`
       })
     } finally {
       await ctx.close()
@@ -772,8 +786,9 @@ async function main() {
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
         let dq = await page.$eval('.wrong-box [data-testid="bond-diagram"]', (el) => el.getAttribute('data-question'))
         assert(dq === q1.id, `答错反馈图题号应为 ${q1.id}，实际 ${dq}`)
-        let spoken = await waitSpoken(page, before, 2)
-        assert(spoken[1].text === q1.explain, '答错朗读第 2 段应为 explain')
+        let spoken = await waitSpoken(page, before, 4)
+        assert(spoken[0].text === pickedMathText(q1.options.find((o, i) => i !== q1.answer)), `答错朗读第 1 段应为选择了：${spoken[0].text}`)
+        assert(spoken[3].text === q1.explain, '答错朗读第 4 段应为 explain')
         assert(!spoken.some((s) => /分解图|①|②|③/.test(s.text)), '答错朗读混入图示文字')
         await noOverflow(page, '答错反馈 390px')
         // 其余 11 题答对：第 2 题答对时 correct-box 有图且朗读 2 段
@@ -787,8 +802,9 @@ async function main() {
           if (n === 0) {
             dq = await page.$eval('.correct-box [data-testid="bond-diagram"]', (el) => el.getAttribute('data-question'))
             assert(dq === q.id, `答对反馈图题号应为 ${q.id}，实际 ${dq}`)
-            spoken = await waitSpoken(page, before, 2)
-            assert(spoken[1].text === q.explain, '答对朗读第 2 段应为 explain')
+            spoken = await waitSpoken(page, before, 3)
+            assert(spoken[0].text === pickedMathText(q.options[q.answer]), `答对朗读第 1 段应为选择了：${spoken[0].text}`)
+            assert(spoken[2].text === q.explain, '答对朗读第 3 段应为 explain')
             assert(!spoken.some((s) => /分解图|①|②|③/.test(s.text)), '答对朗读混入图示文字')
             await noOverflow(page, '答对反馈 390px')
           }

@@ -34,6 +34,17 @@ const MOCK_VOICES = [
   { name: 'Google US English', lang: 'en-US' },
   { name: 'Microsoft Xiaoxiao Online (Natural) - Chinese (Simplified, PRC)', lang: 'zh-CN' },
 ]
+// “选择了X”文本口径：与 App.tsx stripEmoji 同款（去全部 emoji、压空白、trim），
+// 纯 emoji 选项 strip 后为空 → pickedText 为 ''、head 为空。
+const stripEmoji = (s) =>
+  s
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+const pickedMathText = (opt) => {
+  const t = stripEmoji(opt)
+  return t ? `选择了${t}` : ''
+}
 const DEFAULT_VOICE = MOCK_VOICES[0].name // zh-CN 优先
 const PREVIEW_SENTENCE = PREVIEW_TEXT
 const PRAISES = ['答对了。', '正确。', '算对了。', '对了。']
@@ -519,26 +530,28 @@ async function main() {
   {
     const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao', presetPractice: PRACTICE_ALL_DONE })
     try {
-      await check('⑦ 答对反馈三段顺序播（表扬→讲解→加 1 颗星星）', async () => {
+      await check('⑦ 答对反馈四段顺序播（选择了→表扬→讲解→加 1 颗星星）', async () => {
         await gotoHome(page, base)
         await openFirstQuiz(page)
         const q = await quizQuestion(page)
+        const pickedUrl = await cacheUrlFor(CLOUD_VOICES[0], pickedMathText(q.options[q.answer]))
         const praiseUrls = await Promise.all(PRAISES.map((p) => cacheUrlFor(CLOUD_VOICES[0], p)))
         const explainUrl = await cacheUrlFor(CLOUD_VOICES[0], q.explain)
         const starUrl = await cacheUrlFor(CLOUD_VOICES[0], '加 1 颗星星')
-        for (const u of [...praiseUrls, explainUrl, starUrl]) routes.set(u, audioBody('audio/mpeg'))
+        for (const u of [pickedUrl, ...praiseUrls, explainUrl, starUrl]) routes.set(u, audioBody('audio/mpeg'))
         const beforeAudio = await audioPlayedCount(page)
         await clickOption(page, q.options[q.answer])
         await page.waitForSelector('.correct-box', { timeout: 5000 })
-        await waitAudioPlayed(page, beforeAudio + 3)
+        await waitAudioPlayed(page, beforeAudio + 4)
         const paths = await audioPaths(fetchLog)
-        assert(paths.length === 3, `应请求 3 段音频，实际 ${paths.length}：${JSON.stringify(paths)}`)
-        assert(praiseUrls.includes(paths[0]), `第 1 段应为表扬语，实际 ${paths[0]}`)
-        assert(paths[1] === explainUrl, `第 2 段应为讲解，实际 ${paths[1]}`)
-        assert(paths[2] === starUrl, `第 3 段应为星星后缀，实际 ${paths[2]}`)
-        assert((await spokenCount(page)) === 0, '三段命中时不应回落系统语音')
+        assert(paths.length === 4, `应请求 4 段音频，实际 ${paths.length}：${JSON.stringify(paths)}`)
+        assert(paths[0] === pickedUrl, `第 1 段应为选择了，实际 ${paths[0]}`)
+        assert(praiseUrls.includes(paths[1]), `第 2 段应为表扬语，实际 ${paths[1]}`)
+        assert(paths[2] === explainUrl, `第 3 段应为讲解，实际 ${paths[2]}`)
+        assert(paths[3] === starUrl, `第 4 段应为星星后缀，实际 ${paths[3]}`)
+        assert((await spokenCount(page)) === 0, '四段命中时不应回落系统语音')
         assert(await page.locator('.stars-earned').isVisible(), '答对反馈应显示加星星')
-        return `${q.id} 三段按序播完`
+        return `${q.id} 四段按序播完`
       })
       await check('⑧ 中间段云音频缺失 → 该段走系统语音读出、继续下一段（不整段静默）', async () => {
         routes.clear()
@@ -547,26 +560,28 @@ async function main() {
         await page.waitForSelector('.quiz-title', { timeout: 5000 })
         await sleep(100)
         const q = await quizQuestion(page)
+        const pickedUrl = await cacheUrlFor(CLOUD_VOICES[0], pickedMathText(q.options[q.answer]))
         const praiseUrls = await Promise.all(PRAISES.map((p) => cacheUrlFor(CLOUD_VOICES[0], p)))
         // 讲解段：marin 一个声音试两个后缀（mp3 → wav），故三云共 4 次请求。
         const explainUrlLists = await Promise.all(CLOUD_VOICES.map((v) => cacheUrlsFor(v, q.explain)))
         const explainUrls = explainUrlLists.flat()
         const starUrl = await cacheUrlFor(CLOUD_VOICES[0], '加 1 颗星星')
-        for (const u of [...praiseUrls, starUrl]) routes.set(u, audioBody('audio/mpeg'))
+        for (const u of [pickedUrl, ...praiseUrls, starUrl]) routes.set(u, audioBody('audio/mpeg'))
         const beforeAudio = await audioPlayedCount(page)
         const beforeSpoken = await spokenCount(page)
         await clickOption(page, q.options[q.answer])
         await page.waitForSelector('.correct-box', { timeout: 5000 })
-        await waitAudioPlayed(page, beforeAudio + 2)
+        await waitAudioPlayed(page, beforeAudio + 3)
         // 讲解段：三云全 404 后按链走系统语音读出，再播星星段。
         const paths = await audioPaths(fetchLog)
-        assert(paths.length === 6, `应请求 6 次（表扬 + 讲解×4 候选 + 星星），实际 ${paths.length}：${JSON.stringify(paths)}`)
-        assert(praiseUrls.includes(paths[0]), `第 1 次应为表扬语，实际 ${paths[0]}`)
+        assert(paths.length === 7, `应请求 7 次（选择了 + 表扬 + 讲解×4 候选 + 星星），实际 ${paths.length}：${JSON.stringify(paths)}`)
+        assert(paths[0] === pickedUrl, `第 1 次应为选择了，实际 ${paths[0]}`)
+        assert(praiseUrls.includes(paths[1]), `第 2 次应为表扬语，实际 ${paths[1]}`)
         assert(
-          JSON.stringify(paths.slice(1, 5)) === JSON.stringify(explainUrls),
-          `讲解段应按链试遍三云：${JSON.stringify(paths.slice(1, 5))}，期望 ${JSON.stringify(explainUrls)}`,
+          JSON.stringify(paths.slice(2, 6)) === JSON.stringify(explainUrls),
+          `讲解段应按链试遍三云：${JSON.stringify(paths.slice(2, 6))}，期望 ${JSON.stringify(explainUrls)}`,
         )
-        assert(paths[5] === starUrl, `最后应为星星后缀，实际 ${paths[5]}`)
+        assert(paths[6] === starUrl, `最后应为星星后缀，实际 ${paths[6]}`)
         const u = await lastSpoken(page, beforeSpoken)
         assert(u.text === q.explain, `讲解段应由系统语音读出，实际 ${JSON.stringify(u.text)}`)
         return `${q.id} 讲解三云缺失 → 系统语音读出，星星后缀仍播出`
@@ -585,30 +600,34 @@ async function main() {
   {
     const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
     try {
-      await check('⑨ 答错揭示：显示去前缀、两段顺序播（答错前缀→讲解）', async () => {
+      await check('⑨ 答错揭示：显示去前缀、四段顺序播（选择了→再想一想→答错前缀→讲解）', async () => {
         await gotoHome(page, base)
         await openFirstQuiz(page)
         const q = await quizQuestion(page)
         const prefixText = `答错了，正确答案是 ${q.options[q.answer]}。`
         const prefixUrl = await cacheUrlFor(CLOUD_VOICES[0], prefixText)
         const explainUrl = await cacheUrlFor(CLOUD_VOICES[0], q.explain)
+        const wrongText = q.options.find((o, i) => i !== q.answer)
+        const pickedUrl = await cacheUrlFor(CLOUD_VOICES[0], pickedMathText(wrongText))
+        const thinkUrl = await cacheUrlFor(CLOUD_VOICES[0], '再想一想。')
+        routes.set(pickedUrl, audioBody('audio/mpeg'))
+        routes.set(thinkUrl, audioBody('audio/mpeg'))
         routes.set(prefixUrl, audioBody('audio/mpeg'))
         routes.set(explainUrl, audioBody('audio/mpeg'))
-        const wrongText = q.options.find((o, i) => i !== q.answer)
         const beforeAudio = await audioPlayedCount(page)
         await clickOption(page, wrongText)
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
         const shown = (await page.locator('.wrong-box .explain').innerText()).trim()
         assert(shown === stripWrongPrefix(q.explain), `显示讲解不符：${JSON.stringify(shown)}`)
         assert(!shown.startsWith('太棒了') && !shown.startsWith('答对'), `显示讲解仍带前缀：${shown}`)
-        await waitAudioPlayed(page, beforeAudio + 2)
+        await waitAudioPlayed(page, beforeAudio + 4)
         const paths = await audioPaths(fetchLog)
         assert(
-          JSON.stringify(paths) === JSON.stringify([prefixUrl, explainUrl]),
-          `两段顺序不符：${JSON.stringify(paths)}`,
+          JSON.stringify(paths) === JSON.stringify([pickedUrl, thinkUrl, prefixUrl, explainUrl]),
+          `四段顺序不符：${JSON.stringify(paths)}`,
         )
-        assert((await spokenCount(page)) === 0, '两段命中时不应回落系统语音')
-        return `${q.id} 答错揭示正常，两段按序播完`
+        assert((await spokenCount(page)) === 0, '四段命中时不应回落系统语音')
+        return `${q.id} 答错揭示正常，四段按序播完`
       })
     } finally {
       await ctx.close()
@@ -632,29 +651,32 @@ async function main() {
         await page.locator('.speak-btn').click()
         let u = await lastSpoken(page, before)
         assert(u.text === `${q.story} ${q.question}`, `练功房题目朗读文本不符：${u.text}`)
-        // 第 1 题答错：两段系统语音（答错前缀 → 原始讲解）
+        // 第 1 题答错：四段系统语音（选择了 → 再想一想 → 答错前缀 → 原始讲解）
         const wrongText = q.options.find((o, i) => i !== q.answer)
         before = await spokenCount(page)
         await clickOption(page, wrongText)
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
-        await page.waitForFunction((n) => window.__spoken.length >= n + 2, before, { timeout: 5000 })
-        const spoken = await page.evaluate(() => window.__spoken.slice(-2))
-        assert(spoken[0].text === `答错了，正确答案是 ${q.options[q.answer]}。`, `练功房答错第 1 段不符：${spoken[0].text}`)
-        assert(spoken[1].text === q.explain, `练功房答错第 2 段应用原始讲解：${spoken[1].text}`)
-        assert(!spoken[1].text.includes('太棒了'), '练功房答错朗读含太棒了')
+        await page.waitForFunction((n) => window.__spoken.length >= n + 4, before, { timeout: 5000 })
+        const spoken = await page.evaluate(() => window.__spoken.slice(-4))
+        assert(spoken[0].text === pickedMathText(wrongText), `练功房答错第 1 段应为选择了：${spoken[0].text}`)
+        assert(spoken[1].text === '再想一想。', `练功房答错第 2 段应为再想一想：${spoken[1].text}`)
+        assert(spoken[2].text === `答错了，正确答案是 ${q.options[q.answer]}。`, `练功房答错第 3 段不符：${spoken[2].text}`)
+        assert(spoken[3].text === q.explain, `练功房答错第 4 段应用原始讲解：${spoken[3].text}`)
+        assert(!spoken[3].text.includes('太棒了'), '练功房答错朗读含太棒了')
         const shownWrong = (await page.locator('.wrong-box .explain').innerText()).trim()
         assert(shownWrong === stripWrongPrefix(q.explain), '练功房答错显示讲解不符')
-        // 第 2 题答对：两段系统语音（表扬 → 讲解），无星星后缀
+        // 第 2 题答对：三段系统语音（选择了 → 表扬 → 讲解），无星星后缀
         await page.locator('button.primary', { hasText: '下一题' }).click()
         await sleep(200)
         q = await quizQuestion(page)
         before = await spokenCount(page)
         await clickOption(page, q.options[q.answer])
         await page.waitForSelector('.correct-box', { timeout: 5000 })
-        await page.waitForFunction((n) => window.__spoken.length >= n + 2, before, { timeout: 5000 })
-        const spokenOk = await page.evaluate(() => window.__spoken.slice(-2))
-        assert(PRAISES.includes(spokenOk[0].text), `练功房答对第 1 段应为表扬语：${spokenOk[0].text}`)
-        assert(spokenOk[1].text === q.explain, `练功房答对第 2 段应为讲解：${spokenOk[1].text}`)
+        await page.waitForFunction((n) => window.__spoken.length >= n + 3, before, { timeout: 5000 })
+        const spokenOk = await page.evaluate(() => window.__spoken.slice(-3))
+        assert(spokenOk[0].text === pickedMathText(q.options[q.answer]), `练功房答对第 1 段应为选择了：${spokenOk[0].text}`)
+        assert(PRAISES.includes(spokenOk[1].text), `练功房答对第 2 段应为表扬语：${spokenOk[1].text}`)
+        assert(spokenOk[2].text === q.explain, `练功房答对第 3 段应为讲解：${spokenOk[2].text}`)
         assert(!spokenOk.some((s) => s.text.includes('加 1 颗星星')), '练功房不应读星星后缀')
         const errs = await pageErrors(page)
         assert(errs.length === 0, `页面报错：${errs.join('; ')}`)

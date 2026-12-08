@@ -189,8 +189,11 @@ async function currentQuestion(page) {
   return matches[0]
 }
 async function clickOptionText(page, text) {
+  // 魔法选项按钮开头有位置动物牌（🐰/🐶/🐱/🐼，aria-hidden），比对前先剥掉
   await page.evaluate((t) => {
-    const b = [...document.querySelectorAll('.option')].find((x) => x.textContent.trim() === t)
+    const b = [...document.querySelectorAll('.option')].find(
+      (x) => x.textContent.trim().replace(/^[🐰🐶🐱🐼]/u, '') === t,
+    )
     if (!b) throw new Error('找不到选项: ' + t)
     b.click()
   }, text)
@@ -376,7 +379,14 @@ async function main() {
         for (let qi = 0; qi < 3; qi++) {
           const q = await currentQuestion(page)
           assert(q.id === expectedIds[qi], `${magicId} 第 ${qi + 1} 道应为 ${expectedIds[qi]}，实际渲染 ${q.id}`)
-          const domOptions = await page.locator('.magic-card .option').allInnerTexts()
+          // 读 .option-art-label 的文字（即选项原文）；不用 innerText：徽章是 flex 子项，
+          // innerText 会在徽章与文字间插换行（"🐰\n7"）。
+          const domOptions = await page.evaluate(() =>
+            [...document.querySelectorAll('.magic-card .option')].map((b) =>
+              b.querySelector('.option-art-label')?.textContent.trim() ??
+              b.textContent.trim().replace(/^[🐰🐶🐱🐼]/u, ''),
+            ),
+          )
           const sortedDom = domOptions.map((t) => t.trim()).sort()
           const sortedOrig = [...q.options].sort()
           assert(JSON.stringify(sortedDom) === JSON.stringify(sortedOrig), `${q.id} 选项与原题不一致：${JSON.stringify(sortedDom)} vs ${JSON.stringify(sortedOrig)}`)
