@@ -549,13 +549,20 @@ async function main() {
       assert((await equationText(page)) === '9 + 5 = ?', `PR-Q25 列式不符：${await equationText(page)}`)
       assert((await numCardTexts(page)).length === 0, '列式题不应再有数字卡片')
       await noOverflow(page, 'PR-Q25')
+      // 三步引导题（设计 §5）：进题自动读第 ① 步提示 1 段；等它落袋后再取 before，
+      // 再点“听一听”，应读 3 段 [story, question, 第 ① 步提示]，仍不读列式。
+      await page.waitForFunction(() => window.__spoken.length >= 1, null, { timeout: 5000 })
       const before = await spokenCount(page)
       await page.locator('.speak-btn').click()
-      const spoken = await waitSpoken(page, before, 1)
-      assert(spoken.length === 1 && spoken[0] === `${q.story} ${q.question}`, `听一听应只读 story + question，实际：${JSON.stringify(spoken)}`)
-      assert(!spoken[0].includes('9 +'), '听一听不应读出列式')
+      const spoken = await waitSpoken(page, before, 3)
+      assert(spoken.length === 3, `听一听应读 3 段，实际 ${spoken.length} 段：${JSON.stringify(spoken)}`)
+      assert(
+        spoken[0] === q.story && spoken[1] === q.question && spoken[2] === '9 还差几个到 10？',
+        `听一听应读 story + question + 第 ① 步提示，实际：${JSON.stringify(spoken)}`,
+      )
+      assert(!spoken.join('').includes('9 +'), '听一听不应读出列式')
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
-      return 'PR-Q25 列式 9 + 5 = ?，听一听只读 story + question'
+      return 'PR-Q25 列式 9 + 5 = ?，听一听读 story + question + 第 ① 步提示，不读列式'
     } finally { await ctx.close() }
   })
 

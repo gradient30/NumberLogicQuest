@@ -41,6 +41,10 @@ import type { LadderState, MedalDef, MedalShape } from './data/ladder'
 // 拆数/补数题列式显示（2026-12-07）：只读 explain + visual 推导列式，不改题库
 import { equationFor } from './data/equation'
 import type { EquationDisplay } from './data/equation'
+// 练功房三步引导（2026-12-08）：第 3 组凑十 / 第 4 组破十，只读推导，不改题库；
+// 推导失败返回 error，调用方不显示引导、走原流程。
+import { makeTenSongLine, tryDeriveThreeStep } from './data/threeStep'
+import type { ThreeStepData } from './data/threeStep'
 import {
   clearLocalLearningProgress,
   loadLadderState,
@@ -268,6 +272,83 @@ function PreviewBanner({ preview }: { preview: boolean }) {
   return (
     <div className="preview-banner" data-testid="preview-banner">
       👨‍👩‍👧 家长预览中：只看不记分
+    </div>
+  )
+}
+
+// ---------- 练功房三步引导 · 十格阵（2026-12-08）：纯 CSS 圆点，无图片 ----------
+// 第 3 组：2 行 × 5 格共 10 格；前 a 格实心圆点（组色），其余缺口格虚线边框；
+//   旁边一行放 b 个圆点（“新来的”）。② 答对后（step>=2）：c 个点移进缺口格
+//   （格阵满 10），剩下 r 个点留在外面，下方显示 a + c = 10 与还剩 r。
+// 第 4 组：10 格满格 + 额外 u 个点（a = 10 + u）；② 答对后（step>=2）：
+//   格阵与额外区之间出现拆分线（标注 10 和 u）；③ 时满格中前 b 个点打叉变淡
+//   （表示拿走），剩下 m 个点 + u 个点可见，总数可数出来。
+// 图示只显示不朗读（aria-hidden）：步骤提示与反馈朗读只读显式传入的字符串。
+function TenFrame({ data, step, color }: { data: ThreeStepData; step: number; color: string }) {
+  const moved = step >= 2
+  if (data.group === 3) {
+    const a = data.a
+    const b = data.b
+    const c = data.c ?? 0
+    const r = data.r ?? 0
+    const outside = moved ? r : b
+    return (
+      <div className="tenframe" data-testid="ten-frame" data-group="3" data-step={step} aria-hidden="true">
+        <div className="tenframe-grid">
+          {Array.from({ length: 10 }, (_, i) => {
+            const filled = moved ? true : i < a
+            const isMovedIn = moved && i >= a
+            return (
+              <div key={i} className={'tenframe-cell' + (!filled ? ' gap' : '') + (isMovedIn ? ' moved-in' : '')}>
+                {filled && <span className="tenframe-dot" style={{ background: color }} />}
+              </div>
+            )
+          })}
+        </div>
+        <div className="tenframe-outside">
+          <span className="tenframe-label">{moved ? `还剩 ${r}：` : '新来的：'}</span>
+          {Array.from({ length: outside }, (_, i) => (
+            <span key={i} className="tenframe-dot" style={{ background: color }} />
+          ))}
+          {outside === 0 && <span className="tenframe-label">没有了</span>}
+        </div>
+        {moved && (
+          <div className="tenframe-note">
+            {a} + {c} = 10，还剩 {r}
+          </div>
+        )}
+      </div>
+    )
+  }
+  // 第 4 组
+  const b = data.b
+  const u = data.u ?? 0
+  const split = step >= 2
+  return (
+    <div className="tenframe" data-testid="ten-frame" data-group="4" data-step={step} aria-hidden="true">
+      <div className="tenframe-grid">
+        {Array.from({ length: 10 }, (_, i) => {
+          const taken = split && i < b
+          return (
+            <div key={i} className={'tenframe-cell' + (taken ? ' taken' : '')}>
+              <span className="tenframe-dot" style={{ background: taken ? '#adb5bd' : color }}>
+                {taken ? '✕' : ''}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+      {split && (
+        <div className="tenframe-split" data-testid="ten-frame-split">
+          拆成 10 和 {u}
+        </div>
+      )}
+      <div className="tenframe-outside">
+        <span className="tenframe-label">{split ? `${u}：` : '多出来的：'}</span>
+        {Array.from({ length: u }, (_, i) => (
+          <span key={i} className="tenframe-dot" style={{ background: color }} />
+        ))}
+      </div>
     </div>
   )
 }
@@ -1284,6 +1365,12 @@ export default function App() {
   const [practiceResult, setPracticeResult] = useState<{ group: number; correct: number } | null>(
     null,
   )
+  // 练功房三步引导会话（只在内存里）：当前步骤 0/1/2、当前步骤选项洗牌、答错闪提示态；
+  // 换题/重练重置；步骤答错不写任何进度、不进 practiceRound、不触发重练队列。
+  const [threeStepIdx, setThreeStepIdx] = useState(0)
+  const [threeStepOrder, setThreeStepOrder] = useState<number[]>([])
+  const [threeStepWrong, setThreeStepWrong] = useState(false)
+  const threeStepWrongTimer = useRef<number | null>(null)
   // 升级之路状态（本机键 number-logic-quest-ladder-v1）
   const [ladder, setLadder] = useState<LadderState>(() => loadLadderState())
   // 家长预览（本机键 number-logic-quest-parent-preview-v1，默认关）
@@ -1967,6 +2054,17 @@ export default function App() {
 
   const habitQuizKey = view.name === 'habit-quiz' ? `${view.module}-${view.index}` : ''
 
+  // 练功房三步引导（仅 practice-quiz 第 3/4 组）：从题目独立推导；推导失败
+  // （tryDeriveThreeStep 返回 error）则 threeStepData 为 null，不显示引导、走原流程。
+  // guiding 在答总数后（solved）为 false，引导面板让位给正常反馈区。
+  const threeStepResult =
+    view.name === 'practice-quiz' && (view.group === 3 || view.group === 4) && quizQ && !practiceResult
+      ? tryDeriveThreeStep(quizQ, view.group as 3 | 4)
+      : null
+  const threeStepData =
+    threeStepResult && 'data' in threeStepResult ? threeStepResult.data : null
+  const guiding = threeStepData !== null && !solved
+
   function pickOption(i: number) {
     if (!quizQ || solved || (view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review')) return
     const isPractice = view.name === 'practice-quiz'
@@ -2058,6 +2156,36 @@ export default function App() {
     }
   }
 
+  // ---------- 练功房三步引导 · 步骤点选（只在 practice-quiz 第 3/4 组、未答总数前） ----------
+  // ①② 答对读“选择了X”+“对了。”+下一步提示（同一 speakSegments 调用，先停上一轮）；
+  // 答错读“选择了X”+“再想一想。”，可重试，不罚分，不写进度，不动队列。
+  // ③ 的选项就是本题原 options，不走这里，直接走 pickOption（计分/重练/预览门一律不变）。
+  function pickStepOption(origIdx: number) {
+    if (!threeStepData || !guiding || threeStepIdx >= 2) return
+    const step = threeStepData.steps[threeStepIdx]
+    if (origIdx < 0 || origIdx >= step.options.length) return
+    const pickedText = step.options[origIdx]
+    const head = pickedText ? [`选择了${pickedText}`] : []
+    if (origIdx === step.answer) {
+      const next = threeStepData.steps[threeStepIdx + 1]
+      setThreeStepIdx(threeStepIdx + 1)
+      setThreeStepOrder(shuffle(next.options.map((_, i) => i)))
+      setThreeStepWrong(false)
+      if (speechSupported) {
+        setSpeaking(true)
+        void speakSegments([...head, '对了。', next.prompt], { onEnd: () => setSpeaking(false) })
+      }
+    } else {
+      setThreeStepWrong(true)
+      if (threeStepWrongTimer.current !== null) window.clearTimeout(threeStepWrongTimer.current)
+      threeStepWrongTimer.current = window.setTimeout(() => setThreeStepWrong(false), 700)
+      if (speechSupported) {
+        setSpeaking(true)
+        void speakSegments([...head, '再想一想。'], { onEnd: () => setSpeaking(false) })
+      }
+    }
+  }
+
   function goNextQuiz() {
     if (view.name === 'ladder-quiz') {
       if (lqPos + 1 < lqQueue.length) {
@@ -2133,6 +2261,15 @@ export default function App() {
       return
     }
     setSpeaking(true)
+    // 三步引导题：“听一听”读 [story, question, 当前步骤提示]；
+    // 答完总数后（solved）引导已收起，仍只读 story + question。
+    if (threeStepData && !solved) {
+      void speakSegments(
+        [quizQ.story, quizQ.question, threeStepData.steps[threeStepIdx].prompt],
+        { onEnd: () => setSpeaking(false) },
+      )
+      return
+    }
     void speakVoiceText(`${quizQ.story} ${quizQ.question}`, {
       onEnd: () => setSpeaking(false),
     })
@@ -2156,6 +2293,39 @@ export default function App() {
     setSpeaking(false)
   }, [view.name, quizQ?.id, habitQuizKey])
   useEffect(() => () => stopVoice(), [])
+
+  // 三步引导：换题重置步骤状态（本地 state，不写进度；重练回队尾再出现也重置）。
+  useEffect(() => {
+    if (view.name !== 'practice-quiz' || !quizQ) return
+    const r =
+      view.group === 3 || view.group === 4
+        ? tryDeriveThreeStep(quizQ, view.group as 3 | 4)
+        : null
+    setThreeStepIdx(0)
+    setThreeStepWrong(false)
+    if (threeStepWrongTimer.current !== null) {
+      window.clearTimeout(threeStepWrongTimer.current)
+      threeStepWrongTimer.current = null
+    }
+    if (r && 'data' in r) setThreeStepOrder(shuffle(r.data.steps[0].options.map((_, i) => i)))
+    else setThreeStepOrder([])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.name, quizQ?.id])
+
+  // 三步引导：进入引导题自动读第 ① 步提示（设计 §5；答对步骤时下一步提示
+  // 已在同一 speakSegments 调用里读，不重复）。声明在停读 effect 之后，
+  // 同一 commit 里先停旧朗读、再起新朗读，不重叠。
+  useEffect(() => {
+    if (view.name !== 'practice-quiz' || !quizQ || !speechSupported) return
+    const r =
+      view.group === 3 || view.group === 4
+        ? tryDeriveThreeStep(quizQ, view.group as 3 | 4)
+        : null
+    if (!r || !('data' in r)) return
+    setSpeaking(true)
+    void speakSegments([r.data.steps[0].prompt], { onEnd: () => setSpeaking(false) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.name, quizQ?.id])
 
   // 吃饭小比赛计时：进行中每秒减 1，到 0 自动结算。
   useEffect(() => {
@@ -2198,10 +2368,21 @@ export default function App() {
           : quizQ.options.map((_, i) => i)
       if (!solved && ['1', '2', '3', '4'].includes(k)) {
         const pos = Number(k) - 1
-        if (pos < order.length) pickOption(order[pos])
+        // 三步引导 ①② 步：键盘选的是步骤选项（不是本题总数选项）
+        if (guiding && threeStepData && threeStepIdx < 2) {
+          const sopts = threeStepData.steps[threeStepIdx].options
+          const sorder =
+            threeStepOrder.length === sopts.length ? threeStepOrder : sopts.map((_, i) => i)
+          if (pos < sorder.length) pickStepOption(sorder[pos])
+        } else if (pos < order.length) pickOption(order[pos])
       } else if (!solved && ['a', 'b', 'c', 'd'].includes(k)) {
         const pos = k.charCodeAt(0) - 97
-        if (pos < order.length) pickOption(order[pos])
+        if (guiding && threeStepData && threeStepIdx < 2) {
+          const sopts = threeStepData.steps[threeStepIdx].options
+          const sorder =
+            threeStepOrder.length === sopts.length ? threeStepOrder : sopts.map((_, i) => i)
+          if (pos < sorder.length) pickStepOption(sorder[pos])
+        } else if (pos < order.length) pickOption(order[pos])
       } else if (k === 'enter' && solved) {
         goNextQuiz()
       } else if (k === 'h' && !solved) {
@@ -2215,7 +2396,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [view, quizQ, optionOrder, solved, showHint])
+  }, [view, quizQ, optionOrder, solved, showHint, guiding, threeStepData, threeStepIdx, threeStepOrder])
 
   // ---------- 首页：升级之路 → 勋章墙 → 探险地图（设计稿 §7 顺序） ----------
   if (view.name === 'home') {
@@ -3805,6 +3986,15 @@ export default function App() {
   const q = qs[quizIndex]
   const meta = view.name === 'quiz' ? moduleOf(q) : null
   const order = optionOrder.length === q.options.length ? optionOrder : q.options.map((_, i) => i)
+  // 三步引导当前步骤选项洗牌（与原选项同一口径：长度不符时回落原序）
+  const stepOpts =
+    guiding && threeStepData && threeStepIdx < 2 ? threeStepData.steps[threeStepIdx].options : []
+  const stepOrder =
+    stepOpts.length > 0 && threeStepOrder.length === stepOpts.length
+      ? threeStepOrder
+      : stepOpts.map((_, i) => i)
+  const songLine =
+    threeStepData && threeStepData.group === 3 ? makeTenSongLine(threeStepData.a) : null
   const practiceGroupMeta = isPracticeQuiz
     ? PRACTICE_GROUPS[(view.name === 'practice-quiz' ? view.group : 1) - 1]
     : null
@@ -4054,6 +4244,47 @@ export default function App() {
           </div>
 
           <div className="quiz-side">
+            {guiding && threeStepData && (
+              <div
+                className="three-step-panel"
+                data-testid="three-step-panel"
+                data-group={threeStepData.group}
+                data-step={threeStepIdx + 1}
+              >
+                <div className="three-step-title">一步一步来</div>
+                <TenFrame data={threeStepData} step={threeStepIdx} color={practiceGroupMeta?.color ?? '#ff922b'} />
+                {threeStepData.steps.slice(0, threeStepIdx).map((s) => (
+                  <p key={s.no} className="three-step-done" data-testid="three-step-done">
+                    ✅ {s.answerText}
+                  </p>
+                ))}
+                <p
+                  className={'three-step-prompt' + (threeStepWrong ? ' step-wrong' : '')}
+                  data-testid="three-step-prompt"
+                >
+                  第 {['一', '二', '三'][threeStepIdx]} 步：{threeStepData.steps[threeStepIdx].prompt}
+                </p>
+                {threeStepData.group === 3 && threeStepIdx === 0 && songLine && (
+                  <p className="three-step-song" data-testid="three-step-song">
+                    {songLine}
+                  </p>
+                )}
+              </div>
+            )}
+            {guiding && threeStepData && threeStepIdx < 2 ? (
+              <div className="options" data-testid="three-step-options">
+                {stepOrder.map((optIdx, pos) => (
+                  <button
+                    key={optIdx}
+                    className="option"
+                    onClick={() => pickStepOption(optIdx)}
+                  >
+                    <span className="option-key" aria-hidden="true">{MATH_OPT_ICONS[pos]}</span>
+                    <OptionArt text={threeStepData.steps[threeStepIdx].options[optIdx]} />
+                  </button>
+                ))}
+              </div>
+            ) : (
             <div className="options">
               {order.map((optIdx, pos) => {
                 const isAnswer = optIdx === q.answer
@@ -4074,7 +4305,7 @@ export default function App() {
                   </button>
                 )
               })}
-            </div>
+            </div>)}
 
             {solved && picked !== null && picked !== q.answer && (
               <div className="feedback wrong-box">

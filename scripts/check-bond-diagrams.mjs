@@ -604,6 +604,41 @@ async function clickOptionText(page, text) {
   }
   throw new Error(`选项里找不到“${text}”`)
 }
+// 三步引导的步骤选项：只在 [data-testid="three-step-options"] 内找
+async function clickStepOptionText(page, text) {
+  const opts = page.locator('[data-testid="three-step-options"] .option')
+  const n = await opts.count()
+  for (let i = 0; i < n; i++) {
+    if ((await opts.nth(i).evaluate((el) => el.textContent)).trim().replace(/^[🐰🐶🐱🐼]/u, '') === text) {
+      await opts.nth(i).click()
+      await sleep(150)
+      return
+    }
+  }
+  throw new Error(`步骤选项里找不到“${text}”`)
+}
+// 练功房答题：三步引导题（第 3/4 组）先走 ①② 步再点总数；其余题直接点总数。
+// 第 3 组：①② 步正确答案都是 c = 10 - a；第 4 组：① 步为“u，不够减”，② 步为 u（u = a - 10）。
+async function answerPracticeQuestion(page, q) {
+  const panel = await page.locator('[data-testid="three-step-panel"]').count()
+  if (panel > 0) {
+    const group = await page.locator('[data-testid="three-step-panel"]').getAttribute('data-group')
+    const [a] = q.visual.items.map(Number)
+    if (group === '3') {
+      const c = 10 - a
+      await clickStepOptionText(page, String(c))
+      await page.waitForSelector('[data-testid="three-step-panel"][data-step="2"]', { timeout: 5000 })
+      await clickStepOptionText(page, String(c))
+    } else {
+      const u = a - 10
+      await clickStepOptionText(page, `${u}，不够减`)
+      await page.waitForSelector('[data-testid="three-step-panel"][data-step="2"]', { timeout: 5000 })
+      await clickStepOptionText(page, String(u))
+    }
+    await page.waitForSelector('[data-testid="three-step-panel"][data-step="3"]', { timeout: 5000 })
+  }
+  await clickOptionText(page, q.options[q.answer])
+}
 // “选择了X”文本口径：与 App.tsx stripEmoji 同款（去全部 emoji、压空白、trim）
 const stripEmoji = (s) =>
   s
@@ -903,14 +938,14 @@ async function main() {
           await page.waitForSelector('.quiz-title', { timeout: 5000 })
           for (let n = 0; n < correctCount; n++) {
             const q = await currentQuestion(page, PRACTICE_ROOM)
-            await clickOptionText(page, q.options[q.answer])
+            await answerPracticeQuestion(page, q)
             await page.waitForSelector('.correct-box', { timeout: 5000 })
             await page.locator('button.primary', { hasText: '下一题' }).click()
             await sleep(200)
           }
           const q = await currentQuestion(page, PRACTICE_ROOM)
           assert(q.id === targetId, `应轮到 ${targetId}，实际 ${q.id}`)
-          await clickOptionText(page, q.options[q.answer])
+          await answerPracticeQuestion(page, q)
           await page.waitForSelector('.correct-box', { timeout: 5000 })
           return readTree('.correct-box')
         }
@@ -923,7 +958,7 @@ async function main() {
         await sleep(100)
         let q = await currentQuestion(page, PRACTICE_ROOM)
         assert(q.id === 'PR-Q25', `第 3 组首题应为 PR-Q25，实际 ${q.id}`)
-        await clickOptionText(page, q.options[q.answer])
+        await answerPracticeQuestion(page, q)
         await page.waitForSelector('.correct-box', { timeout: 5000 })
         let t = await readTree('.correct-box')
         assert(t.q === 'PR-Q25', `反馈图题号应为 PR-Q25，实际 ${t.q}`)

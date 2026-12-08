@@ -254,6 +254,51 @@ button:disabled { opacity: 0.55; cursor: default; }
 .module-card .bond-label { font-size: 16px; margin-bottom: 8px; }
 .module-card .bond-tree-svg { max-width: 300px; }
 
+/* ---- 练功房三步引导（2026-12-08）：十格阵 + 步骤提示 ---- */
+/* 引导面板在题目区内（quiz-side 顶部）；十格阵最宽 320px，390px 下不溢出 */
+.three-step-panel {
+  background: #fff8e6; border: 2px solid #ffe1a8; border-radius: 22px;
+  padding: 14px 12px; margin: 18px 0 4px; text-align: center;
+}
+.three-step-title { font-size: 18px; font-weight: 800; color: #e67700; margin-bottom: 8px; }
+.three-step-prompt { font-size: 24px; font-weight: 800; line-height: 1.5; margin: 10px 0 4px; }
+.three-step-prompt.step-wrong { animation: step-shake 0.7s ease; color: #c92a2a; }
+@keyframes step-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+.three-step-song { font-size: 18px; color: #7a5b00; margin: 2px 0; line-height: 1.6; }
+.three-step-done { font-size: 19px; color: #087f5b; margin: 6px 0; line-height: 1.6; text-align: left; }
+.tenframe { max-width: 320px; margin: 4px auto 6px; min-width: 0; }
+.tenframe-grid {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px;
+}
+.tenframe-cell {
+  aspect-ratio: 1; border: 2px solid #adb5bd; border-radius: 12px; background: #fff;
+  display: flex; align-items: center; justify-content: center;
+}
+.tenframe-cell.gap { border-style: dashed; border-color: #e67700; background: #fff8e6; }
+.tenframe-cell.moved-in { border-color: #e67700; background: #fff3bf; }
+.tenframe-cell.taken { border-color: #dee2e6; background: #f8f9fa; }
+.tenframe-dot {
+  width: 62%; height: 62%; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 18px; font-weight: 800; line-height: 1; flex: none;
+}
+.tenframe-outside {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
+  margin-top: 10px; min-height: 34px;
+}
+.tenframe-label { font-size: 18px; font-weight: 700; color: var(--muted); }
+.tenframe-split {
+  font-size: 18px; font-weight: 800; color: #e67700;
+  border-top: 3px dashed #ffd43b; margin-top: 10px; padding-top: 6px;
+}
+.tenframe-note { font-size: 19px; font-weight: 800; color: #087f5b; margin-top: 6px; }
+
 @keyframes pop {
   0% { transform: scale(0.85); opacity: 0; }
   60% { transform: scale(1.05); }
