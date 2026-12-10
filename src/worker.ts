@@ -378,7 +378,17 @@ export default {
       assetUrl.pathname = assetUrl.pathname.slice('/NumberLogicQuest'.length)
     }
     const asset = await env.ASSETS.fetch(new Request(assetUrl, request))
-    if (asset.status !== 404) return asset
+    if (asset.status !== 404) {
+      // 指纹资源（/assets/*，Vite 输出文件名带内容哈希，改版即换名）：
+      // 一年强缓存，省掉每次访问的重验证往返。HTML 入口（/）走下方
+      // SPA 回退分支，不经过这里，保持 max-age=0，必须可即时更新。
+      if (asset.status === 200 && assetUrl.pathname.startsWith('/assets/')) {
+        const headers = new Headers(asset.headers)
+        headers.set('Cache-Control', 'public, max-age=31536000, immutable')
+        return new Response(asset.body, { status: asset.status, headers })
+      }
+      return asset
+    }
     return env.ASSETS.fetch(new Request(new URL('/', request.url), request))
   },
 }
