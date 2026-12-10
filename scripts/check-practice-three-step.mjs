@@ -13,6 +13,8 @@
 //   步骤朗读序列 [选择了X, 对了。, 下一步提示] / [选择了X, 再想一想。]；
 //   第 1/2/5 组首题无引导面板；家长预览 P0：预览下走完三步并答题，前后全部
 //   localStorage 进度键 0 变化。
+// 2026-12-10 三件显示决策：步骤 ①② 答错加一行可见“再想一想”（与语音同一句，
+//   错态窗口 1500ms 内显示；步骤 ③ 与第 1/2/5 组答错无此行；预览下照常显示且 0 写入）。
 // 只读题库，不改数据；不碰 Worker、不推代码。
 import { createServer } from 'node:http'
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
@@ -208,6 +210,17 @@ await check('静态：引导只出现在第 3/4 组（其余 36 题均不推导�
   assert(bad.length === 0, bad.join('；'))
   assert(!('data' in tryDeriveThreeStep(null, 3)), '题目为空应返回 error')
   return '第 1/2/5 组 36 题 tryDeriveThreeStep 均返回 error，空题返回 error'
+})
+
+await check('静态：三步答错可见“再想一想”行接线 + 1500ms 窗口', () => {
+  assert(/data-testid="three-step-wrong-line"/.test(APP_SRC), 'App 缺少 three-step-wrong-line testid')
+  assert(/\{threeStepWrong && \(/.test(APP_SRC), '可见行应以 threeStepWrong 为条件渲染')
+  assert(APP_SRC.includes('>再想一想</p>'), '可见行文案应为“再想一想”（与语音同一句，不带句号）')
+  assert(/setTimeout\(\(\) => setThreeStepWrong\(false\), 1500\)/.test(APP_SRC),
+    '错态窗口应为 1500ms（700ms 不够孩子读完四个字，2026-12-10 三件显示决策）')
+  assert(/\.three-step-wrong-line\s*\{[^}]*color: #c92a2a/.test(CSS_SRC), 'CSS 缺 .three-step-wrong-line 红色样式')
+  assert(/\.three-step-wrong-line\s*\{[^}]*font-size: 24px/.test(CSS_SRC), '可见行字号应与提示行一致（24px）')
+  return '可见行在提示行后、面板内，条件 threeStepWrong，窗口 1500ms，红色 24px'
 })
 
 await check('静态：十格阵格数与接线（源码级）', () => {
@@ -624,6 +637,109 @@ async function main() {
         }
         assert(diffs.length === 0, `预览下进度键发生变化：${diffs.join('；')}`)
         return `预览走完 Q25 三步 + 答题 + 进 Q26，前后 ${keys.size} 个 localStorage 键 0 变化`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑤ 三步答错可见行（2026-12-10）：①② 答错出现“再想一想”、1500ms 窗口内可见、③ 与第 1 组答错无此行、预览下照常显示且 0 写入
+  {
+    const { ctx, page } = await newPage({ viewport: { width: 390, height: 844 } })
+    try {
+      await check('⑤ 三步答错可见行：①② 出现、1500ms 窗口、③/第 1 组无此行', async () => {
+        const wrongLine = async () => page.evaluate(() => {
+          const el = document.querySelector('[data-testid="three-step-wrong-line"]')
+          return el ? el.textContent.trim() : null
+        })
+        const clickWrongStepOpt = async (correctText) => {
+          await page.evaluate((t) => {
+            const btns = [...document.querySelectorAll('[data-testid="three-step-options"] .option')]
+            const b = btns.find((x) => x.textContent.trim().replace(/^[🐰🐶🐱🐼]/u, '') !== t)
+            if (!b) throw new Error('找不到错误步骤选项（正确答案 ' + t + '）')
+            b.click()
+          }, correctText)
+          await sleep(150)
+        }
+        await gotoHome(page)
+        await gotoPractice(page)
+        await openGroup(page, '凑十口算')
+        let q = await currentQuestion(page, PRACTICE_ROOM)
+        assert(q.id === 'PR-Q25', `第 3 组首题应为 PR-Q25，实际 ${q.id}`)
+        assert((await wrongLine()) === null, '答题前不应有可见行')
+        // ① 答错：行立即出现，文案“再想一想”
+        await clickWrongStepOpt('1')
+        assert((await wrongLine()) === '再想一想', '① 答错后可见行应为“再想一想”')
+        // 窗口内仍可见（约 1000ms 处），窗口过后消失（约 1800ms 处）
+        await sleep(800)
+        assert((await wrongLine()) === '再想一想', '① 答错后约 1000ms 处可见行应仍在（窗口 1500ms）')
+        await sleep(800)
+        assert((await wrongLine()) === null, '① 答错后约 1800ms 处可见行应已消失')
+        assert((await page.locator('[data-testid="three-step-panel"]').getAttribute('data-step')) === '1',
+          '① 答错后应仍在第 1 步')
+        // ① 答对 → ② 答错：行再次出现
+        await clickOptionIn(page, '[data-testid="three-step-options"]', '1')
+        await page.waitForFunction(() => document.querySelector('[data-testid="three-step-panel"]')?.getAttribute('data-step') === '2', { timeout: 5000 })
+        assert((await wrongLine()) === null, '① 答对后可见行应消失')
+        await clickWrongStepOpt('1')
+        assert((await wrongLine()) === '再想一想', '② 答错后可见行应为“再想一想”')
+        // ② 答对 → ③ 答错总数：弹框，无此行
+        await clickOptionIn(page, '[data-testid="three-step-options"]', '1')
+        await page.waitForFunction(() => document.querySelector('[data-testid="three-step-panel"]')?.getAttribute('data-step') === '3', { timeout: 5000 })
+        assert((await wrongLine()) === null, '③ 开始前不应有可见行')
+        await clickOptionIn(page, '.quiz-side > .options', '13')
+        await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+        assert((await wrongLine()) === null, '③ 答错应弹框、不出可见行')
+        // 第 1 组答错：无引导面板、无此行
+        await page.locator('[data-testid="result-dialog-back"]').click()
+        await page.waitForFunction(() => document.querySelector('h1')?.textContent.includes('练功房'), { timeout: 5000 })
+        await openGroup(page, '补数对')
+        q = await currentQuestion(page, PRACTICE_ROOM)
+        assert(q.id === 'PR-Q01', `第 1 组首题应为 PR-Q01，实际 ${q.id}`)
+        assert((await page.locator('[data-testid="three-step-panel"]').count()) === 0, '第 1 组不应有引导面板')
+        await clickOptionIn(page, '.quiz-side > .options', '8')
+        await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+        assert((await wrongLine()) === null, '第 1 组答错不应出现可见行')
+        assert((await page.evaluate(() => window.__pageErrors ?? [])).length === 0, `页面报错：${(await page.evaluate(() => window.__pageErrors ?? [])).join('; ')}`)
+        return '①② 答错出可见行（1500ms 窗口内可见、过后消失），③ 与第 1 组答错无此行'
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑥ 预览下步骤答错：可见行照常出现，全部进度键 0 变化
+  {
+    const { ctx, page } = await newPage({
+      viewport: { width: 390, height: 844 },
+      preset: { [PREVIEW_KEY]: '1' },
+    })
+    try {
+      await check('⑥ 预览下步骤答错：可见行照常出现，全部进度键 0 变化', async () => {
+        await gotoHome(page)
+        assert((await page.locator('[data-testid="preview-banner"]').count()) === 1, '预览横幅应在')
+        const before = await snapshotStorage(page)
+        await gotoPractice(page)
+        await openGroup(page, '凑十口算')
+        const q = await currentQuestion(page, PRACTICE_ROOM)
+        assert(q.id === 'PR-Q25', `预览第 3 组首题应为 PR-Q25，实际 ${q.id}`)
+        await page.evaluate(() => {
+          const btns = [...document.querySelectorAll('[data-testid="three-step-options"] .option')]
+          const b = btns.find((x) => x.textContent.trim().replace(/^[🐰🐶🐱🐼]/u, '') !== '1')
+          if (!b) throw new Error('找不到错误步骤选项')
+          b.click()
+        })
+        await sleep(150)
+        const line = await page.evaluate(() => document.querySelector('[data-testid="three-step-wrong-line"]')?.textContent.trim() ?? null)
+        assert(line === '再想一想', `预览下步骤答错也应出现可见行，实际 ${line}`)
+        const after = await snapshotStorage(page)
+        const keys = new Set([...Object.keys(before), ...Object.keys(after)])
+        const diffs = []
+        for (const k of keys) {
+          if (before[k] !== after[k]) diffs.push(`${k}: ${before[k]} → ${after[k]}`)
+        }
+        assert(diffs.length === 0, `预览下步骤答错进度键发生变化：${diffs.join('；')}`)
+        return `预览步骤答错出可见行，前后 ${keys.size} 个 localStorage 键 0 变化`
       })
     } finally {
       await ctx.close()

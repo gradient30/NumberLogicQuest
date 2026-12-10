@@ -1,12 +1,13 @@
 // 拆数/补数/口算题列式显示自查：node scripts/check-math-equation.mjs（先 npm run build）
 // 2026-12-07 John 反馈：练功房 PR-Q14 下方两个数字卡片应显示成正常加减法列式
-//   （如 9 - 4 = ?），同类题一并覆盖。2026-12-08 John 批准扩展到 156 道：
+//   （如 9 - 4 = ?），同类题一并覆盖。2026-12-08 John 批准扩展到 156 道；
+//   2026-12-10 M08-Q11/Q13/Q16 三道答案选项带单位“个”，取开头数字后纳入，共 159 道：
 //   规则④ mental 覆盖练功房第 3/4/5 组（PR-Q25–Q60）、阶梯补题（LD01–LD62）、
-//   M09-Q01–Q36，共 134 道。只改显示层：题目文本/答案/讲解一字不动。
-// 静态：equationFor(q) 在全库 522 题上的命中集合恰为期望的 156 题；每道题列式
-//   独立再验算（列式算出的答案 == 该题 answer 指向的选项值）；0 重叠（无题同时
-//   命中两条规则）；其余 366 道按排除原因分组计数（319 岛题 visual 非 numbers
-//   型 + 27 numbers 非 2 个数 + 1 含“？” + 13 无“所以 a 加/减 b 等于 c”句 + 3 答案带单位 +
+//   M09-Q01–Q36、M08-Q11/Q13/Q16，共 137 道。只改显示层：题目文本/答案/讲解一字不动。
+// 静态：equationFor(q) 在全库 522 题上的命中集合恰为期望的 159 题；每道题列式
+//   独立再验算（列式算出的答案 == 该题 answer 指向的选项开头数字）；0 重叠（无题同时
+//   命中两条规则）；其余 363 道按排除原因分组计数（319 岛题 visual 非 numbers
+//   型 + 27 numbers 非 2 个数 + 1 含“？” + 13 无“所以 a 加/减 b 等于 c”句 +
 //   3 道 PR-Q10–Q12 文字卡片）；App.tsx 两处分支与 CSS（含打印）就位；
 //   toggleSpeak 仍只读 story + question。
 // 浏览器（Playwright Firefox + mock speechSynthesis，390px）：实点练功房
@@ -70,7 +71,7 @@ const EXPECTED = {
   'PR-Q19': '62 - 60 = ?', 'PR-Q20': '28 - 20 = ?', 'PR-Q21': '6 - 2 = ?',
   'PR-Q22': '5 - 1 = ?', 'PR-Q23': '13 - 10 = ?', 'PR-Q24': '15 - 10 = ?',
   'M01-Q26': '60 + ? = 100',
-  // 规则④ mental（2026-12-08 扩展，134 道）：练功房第 3/4/5 组 PR-Q25–Q60（36 道）
+  // 规则④ mental（2026-12-08 扩展 134 道；2026-12-10 加 M08-Q11/Q13/Q16 3 道，共 137 道）：练功房第 3/4/5 组 PR-Q25–Q60（36 道）
   'PR-Q25': '9 + 5 = ?',
   'PR-Q26': '9 + 3 = ?',
   'PR-Q27': '9 + 7 = ?',
@@ -207,6 +208,10 @@ const EXPECTED = {
   'M09-Q34': '62 - 37 = ?',
   'M09-Q35': '84 - 56 = ?',
   'M09-Q36': '95 - 38 = ?',
+  // M08-Q11/Q13/Q16（2026-12-10，答案选项带单位“个”，取开头数字后纳入规则④）
+  'M08-Q11': '8 + 6 = ?',
+  'M08-Q13': '7 + 5 = ?',
+  'M08-Q16': '9 + 8 = ?',
 }
 
 // 独立于 equationFor 的列式验算：只解析列式文本本身，算出答案再与正确选项比对
@@ -224,7 +229,7 @@ function evalEquationText(text, ans) {
   return false
 }
 
-await check('S1 同类题清单恰为 156 题且列式与期望表一致', async () => {
+await check('S1 同类题清单恰为 159 题且列式与期望表一致', async () => {
   const hits = ALL.filter((q) => equationFor(q) !== null).map((q) => q.id)
   const missing = Object.keys(EXPECTED).filter((id) => !hits.includes(id))
   const extra = hits.filter((id) => !(id in EXPECTED))
@@ -235,33 +240,34 @@ await check('S1 同类题清单恰为 156 题且列式与期望表一致', async
     assert(eq && eq.text === text, `${id} 列式应为 ${text}，实际 ${eq?.text ?? 'null'}`)
     assert(eq.tokens.join(' ') === text, `${id} tokens 拼不出列式：${eq.tokens.join(' ')}`)
   }
-  // 按 kind 分组计数：补数 9 / 拆数 12 / 凑百 1 / 口算 134
+  // 按 kind 分组计数：补数 9 / 拆数 12 / 凑百 1 / 口算 137
   const kinds = {}
   for (const id of hits) kinds[equationFor(byId.get(id)).kind] = (kinds[equationFor(byId.get(id)).kind] ?? 0) + 1
   assert(kinds.complement === 9, `补数应为 9 道，实际 ${kinds.complement ?? 0}`)
   assert(kinds.split === 12, `拆数应为 12 道，实际 ${kinds.split ?? 0}`)
   assert(kinds.hundred === 1, `凑百应为 1 道，实际 ${kinds.hundred ?? 0}`)
-  assert(kinds.mental === 134, `口算应为 134 道，实际 ${kinds.mental ?? 0}`)
-  // 0 重叠：规则④的 134 道无一命中规则①②③（kind 唯一即无重叠）
+  assert(kinds.mental === 137, `口算应为 137 道，实际 ${kinds.mental ?? 0}`)
+  // 0 重叠：规则④的 137 道无一命中规则①②③（kind 唯一即无重叠）
   const mentalIds = hits.filter((id) => equationFor(byId.get(id)).kind === 'mental')
   const overlap = mentalIds.filter((id) => ['split', 'complement', 'hundred'].includes(equationFor(byId.get(id)).kind))
   assert(overlap.length === 0, `重叠：${overlap.join(', ')}`)
-  return `156 题全部命中：补数 9（PR-Q01–Q09）/ 拆数 12（PR-Q13–Q24）/ 凑百 1（M01-Q26）/ 口算 134（PR-Q25–Q60 36 + LD01–LD62 62 + M09-Q01–Q36 36），0 重叠`
+  return `159 题全部命中：补数 9（PR-Q01–Q09）/ 拆数 12（PR-Q13–Q24）/ 凑百 1（M01-Q26）/ 口算 137（PR-Q25–Q60 36 + LD01–LD62 62 + M09-Q01–Q36 36 + M08-Q11/Q13/Q16 3），0 重叠`
 })
 
 await check('S2 列式逐题独立验算：算出的答案 == 正确选项', async () => {
   for (const [id, text] of Object.entries(EXPECTED)) {
     const q = byId.get(id)
-    const ans = Number(q.options[q.answer])
-    assert(/^\d+$/.test(String(ans)), `${id} 正确答案非纯数字：${q.options[q.answer]}`)
+    const ansM = /^(\d+)/.exec(String(q.options[q.answer]))
+    assert(ansM, `${id} 正确答案无开头数字：${q.options[q.answer]}`)
+    const ans = Number(ansM[1])
     assert(evalEquationText(text, ans), `${id} 列式 ${text} 验算 ≠ 正确答案 ${ans}`)
   }
-  return '156/156 验算通过；验算失败保持原样的题：0 道'
+  return '159/159 验算通过；验算失败保持原样的题：0 道'
 })
 
-await check('S3 其余 366 道一律不改（visual 不动），排除原因分组计数', async () => {
+await check('S3 其余 363 道一律不改（visual 不动），排除原因分组计数', async () => {
   const rest = ALL.filter((q) => !(q.id in EXPECTED))
-  assert(rest.length === 366, `其余题应为 366 道，实际 ${rest.length}`)
+  assert(rest.length === 363, `其余题应为 363 道，实际 ${rest.length}`)
   const bad = rest.filter((q) => equationFor(q) !== null).map((q) => q.id)
   assert(bad.length === 0, `不应改列式的题被命中：${bad.join(', ')}`)
   // 排除原因分组（与总协调员核实数字一致；分类顺序与核实口径相同）
@@ -280,17 +286,16 @@ await check('S3 其余 366 道一律不改（visual 不动），排除原因分�
   assert(groups.numbersNot2.length === 27, `numbers 非 2 个数应为 27 道，实际 ${groups.numbersNot2.length}`)
   assert(groups.hasQ.length === 1 && groups.hasQ[0] === 'M01-Q16', `含“？”应为 M01-Q16 1 道，实际 ${groups.hasQ.join(', ')}`)
   assert(groups.noSo.length === 13, `无“所以 a 加/减 b 等于 c”句应为 13 道，实际 ${groups.noSo.length}：${groups.noSo.join(', ')}`)
-  assert(groups.unitAns.length === 3, `答案带单位应为 3 道，实际 ${groups.unitAns.length}：${groups.unitAns.join(', ')}`)
-  assert(groups.unitAns.join(',') === 'M08-Q11,M08-Q13,M08-Q16', `答案带单位应为 M08-Q11/Q13/Q16，实际 ${groups.unitAns.join(', ')}`)
+  assert(groups.unitAns.length === 0, `答案带单位应为 0 道（M08 三道已纳入规则④），实际 ${groups.unitAns.length}：${groups.unitAns.join(', ')}`)
   assert(groups.other.length === 0, `规则④正则命中但验算失败的题应为 0 道，实际 ${groups.other.join(', ')}`)
-  // 岛题排除 363 道 + 练功房 PR-Q10–Q12 3 道 = 366 道
+  // 岛题排除 360 道 + 练功房 PR-Q10–Q12 3 道 = 363 道
   const islandRest = rest.filter((q) => QUESTIONS.includes(q))
   const prRest = rest.filter((q) => PRACTICE_ROOM.includes(q))
-  assert(islandRest.length === 363, `岛题排除应为 363 道，实际 ${islandRest.length}`)
+  assert(islandRest.length === 360, `岛题排除应为 360 道，实际 ${islandRest.length}`)
   assert(prRest.length === 3, `练功房排除应为 3 道，实际 ${prRest.length}`)
   assert(groups.nonNumbers.filter((id) => islandRest.some((q) => q.id === id)).length === 319, '岛题 visual 非 numbers 型应为 319 道')
   // 重点排除项点名
-  for (const id of ['PR-Q10', 'PR-Q11', 'PR-Q12', 'M01-Q16', 'M05-Q01', 'M08-Q11', 'M08-Q13', 'M08-Q16', 'M09-Q39']) {
+  for (const id of ['PR-Q10', 'PR-Q11', 'PR-Q12', 'M01-Q16', 'M05-Q01', 'M09-Q39']) {
     assert(equationFor(byId.get(id)) === null, `${id} 应保持原样，实际被命中`)
   }
   // 规则④覆盖集全命中：阶梯补题 62 道、练功房第 3/4/5 组 36 道、M09-Q01–Q36 36 道
@@ -306,7 +311,7 @@ await check('S3 其余 366 道一律不改（visual 不动），排除原因分�
   const m09rest = QUESTIONS.filter((q) => q.module === 9 && !/^M09-Q(0[1-9]|[12][0-9]|3[0-6])$/.test(q.id))
   assert(m09rest.map((q) => q.id).join(',') === 'M09-Q37,M09-Q38,M09-Q39,M09-Q40', `M09 其余题应为 Q37–Q40，实际 ${m09rest.map((q) => q.id).join(', ')}`)
   assert(m09rest.every((q) => equationFor(q) === null), 'M09-Q37–Q40 应保持原样')
-  return '366 道全返回 null：visual 非 numbers 322（岛 319 + PR-Q10–Q12 3）/ numbers 非 2 个数 27 / 含“？”1（M01-Q16）/ 无“所以 a 加/减 b 等于 c”句 13 / 答案带单位 3（M08-Q11/Q13/Q16）'
+  return '363 道全返回 null：visual 非 numbers 322（岛 319 + PR-Q10–Q12 3）/ numbers 非 2 个数 27 / 含“？”1（M01-Q16）/ 无“所以 a 加/减 b 等于 c”句 13 / 答案带单位 0（M08-Q11/Q13/Q16 已纳入规则④）'
 })
 
 await check('S4 渲染接线与样式就位，朗读仍只读 story + question', async () => {
@@ -600,6 +605,18 @@ async function main() {
       await noOverflow(page, 'M09-Q01')
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
       return 'M09-Q01 列式 43 + 5 = ?'
+    } finally { await ctx.close() }
+  })
+
+  await check('B7 岛题 M08-Q11（答案选项带单位）：列式 8 + 6 = ?，单位留选项', async () => {
+    const { ctx, page } = await newPage(islandSeedFor('M08-Q11'))
+    try {
+      await openIslandQuestion(page, 'M08-Q11')
+      assert((await equationText(page)) === '8 + 6 = ?', `列式不符：${await equationText(page)}`)
+      assert((await numCardTexts(page)).length === 0, '列式题不应再有数字卡片')
+      await noOverflow(page, 'M08-Q11')
+      assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
+      return 'M08-Q11 列式 8 + 6 = ?（答案选项“14 个”取数 14）'
     } finally { await ctx.close() }
   })
 

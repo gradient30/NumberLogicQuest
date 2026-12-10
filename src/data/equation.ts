@@ -15,7 +15,8 @@
 //   ④ 口算题（mental）：visual 为 numbers 两数 [a, b]，explain 中第一个
 //      “所以 a 加/减 b 等于 c”，且 a、b 与 visual 两数一致，a±b=c=正确答案
 //      → 列式“a + b = ?”或“a - b = ?”。覆盖练功房第 3/4/5 组（PR-Q25–Q60）、
-//      阶梯补题（LD01–LD62）、M09-Q01–Q36，共 134 道。
+//      阶梯补题（LD01–LD62）、M09-Q01–Q36，共 137 道（2026-12-10：M08-Q11/Q13/Q16
+//      三道答案选项带单位“个”，取开头数字作答案值后纳入）。
 //      M09-Q33 首句“因为 71 减 20 等于 51”是破十法中间步（规则①排除），
 //      但末句“所以 71 减 28 等于 43”与卡片 [71,28]、答案 43 完全一致，
 //      规则④用末句推导是正确的，包含在内。
@@ -33,8 +34,13 @@ export interface EquationDisplay {
 
 function answerValue(q: Question): number | null {
   const v = q.options[q.answer]
-  if (typeof v !== 'string' || !/^\d+$/.test(v)) return null
-  return Number(v)
+  if (typeof v !== 'string') return null
+  // 2026-12-10：答案选项带单位时取开头数字（如“14 个”→ 14），只为纳入
+  // M08-Q11/Q13/Q16 三道纯加法题；其余验算（visual 两数、a±b=c）一字不动，
+  // 全库新命中必须恰好是这 3 道（检查脚本 check-math-equation.mjs 精确断言）。
+  const m = /^(\d+)/.exec(v)
+  if (!m) return null
+  return Number(m[1])
 }
 
 export function equationFor(q: Question): EquationDisplay | null {

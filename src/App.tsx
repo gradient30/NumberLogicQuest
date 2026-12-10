@@ -42,6 +42,8 @@ import type { LadderState, MedalDef, MedalShape } from './data/ladder'
 // 拆数/补数题列式显示（2026-12-07）：只读 explain + visual 推导列式，不改题库
 import { equationFor } from './data/equation'
 import type { EquationDisplay } from './data/equation'
+// 数学侧人名选项头像（2026-12-10）：15 张头像接进选项卡片（方案 A：56px 圆形、名字上方），只动显示层
+import { avatarUrlFor } from './data/mathAvatars'
 // 练功房三步引导（2026-12-08）：第 3 组凑十 / 第 4 组破十，只读推导，不改题库；
 // 推导失败返回 error，调用方不显示引导、走原流程。
 import { makeTenSongLine, tryDeriveThreeStep } from './data/threeStep'
@@ -709,6 +711,18 @@ const MATH_OPT_ICONS = ['🐰', '🐶', '🐱', '🐼']
 function OptionArt({ text }: { text: string }) {
   const stripped = stripEmoji(text)
   if (stripped !== text || stripped === '') return <span className="option-art-label">{text}</span>
+  // 人名头像（方案 A）：选项文字恰好等于一个人名时，头像放卡片内、名字上方；
+  // 复合选项（如“阿宝，椰子岛”）无精确匹配，返回 null 保持纯文字；头像不读。
+  const avatar = avatarUrlFor(stripped)
+  if (avatar) {
+    return (
+      <span className="option-art">
+        <img className="option-avatar" src={avatar} alt="" aria-hidden="true"
+          onError={(e) => { e.currentTarget.style.display = 'none' }} />
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
   const money = parseMoneyDenoms(stripped)
   if (money) {
     return (
@@ -2419,7 +2433,9 @@ export default function App() {
     } else {
       setThreeStepWrong(true)
       if (threeStepWrongTimer.current !== null) window.clearTimeout(threeStepWrongTimer.current)
-      threeStepWrongTimer.current = window.setTimeout(() => setThreeStepWrong(false), 700)
+      // 可见“再想一想”行与语音同窗出现：700ms 不够孩子读完四个字，延长到 1500ms
+      // （2026-12-10 三件显示决策；只延长错态窗口，不改计分/重选逻辑）。
+      threeStepWrongTimer.current = window.setTimeout(() => setThreeStepWrong(false), 1500)
       if (speechSupported) {
         speakSource.current = 'feedback'
         setSpeaking(true)
@@ -4716,6 +4732,10 @@ export default function App() {
                 >
                   第 {['一', '二', '三'][threeStepIdx]} 步：{threeStepData.steps[threeStepIdx].prompt}
                 </p>
+                {/* 三步答错可见行（2026-12-10）：与语音“再想一想。”同一句，静音时屏幕上也有反馈 */}
+                {threeStepWrong && (
+                  <p className="three-step-wrong-line" data-testid="three-step-wrong-line">再想一想</p>
+                )}
                 {threeStepData.group === 3 && threeStepIdx === 0 && songLine && (
                   <p className="three-step-song" data-testid="three-step-song">
                     {songLine}

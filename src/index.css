@@ -270,6 +270,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 .three-step-title { font-size: 18px; font-weight: 800; color: #e67700; margin-bottom: 8px; }
 .three-step-prompt { font-size: 24px; font-weight: 800; line-height: 1.5; margin: 10px 0 4px; }
 .three-step-prompt.step-wrong { animation: step-shake 0.7s ease; color: #c92a2a; }
+/* 三步答错可见行（2026-12-10）：与语音“再想一想。”同一句，错态窗口内显示，390px 不溢出 */
+.three-step-wrong-line { font-size: 24px; font-weight: 800; line-height: 1.5; color: #c92a2a; margin: 0 0 4px; }
 @keyframes step-shake {
   0%, 100% { transform: translateX(0); }
   20% { transform: translateX(-6px); }
@@ -668,6 +670,8 @@ button:focus-visible {
 /* ---- 数学侧第 1 批配图（$0，SVG/代码画；评估报告 §3 第 1 批）---- */
 /* 只给选项/图示加图，不改题目文本；SVG 等比缩放，390px 下不溢出 */
 .option-art { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1; min-width: 0; }
+/* 人名头像（2026-12-10，方案 A）：56px 圆形，选项卡片内、名字上方；1024 方图 object-fit: cover 只取中间人脸 */
+.option-avatar { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; border: 2px solid #dbeafe; background: #fff; display: block; }
 /* 选项位置牌（与空间版 OPT_ICONS 一致）：左置 keycap，图标跟显示位置不跟内容。
    只在数学做题卡（排除习惯卡 data-testid="habit-quiz"）与魔法卡里出现；习惯岛选项不动。 */
 .quiz-card:not([data-testid='habit-quiz']) .options .option,
