@@ -227,7 +227,11 @@ async function clickHabitOptionText(page, text) {
 }
 /** 打开指定习惯题（从首页导航进列表再点题；做题页则先点返回） */
 async function openHabitItem(page, itemId) {
-  if ((await page.locator('[data-testid="habit-quiz"]').count()) > 0) {
+  // 做完一题后结果弹框开着：遮罩盖住题下返回按钮，先点框内“回生活习惯小岛”关框。
+  if ((await page.locator('[data-testid="result-dialog"]').count()) > 0) {
+    await page.locator('[data-testid="result-dialog-back"]').click()
+    await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
+  } else if ((await page.locator('[data-testid="habit-quiz"]').count()) > 0) {
     await page.locator('.quiz-header .back').click()
     await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
   } else if ((await page.locator('[data-testid="habit-box"]').count()) === 0) {
@@ -235,6 +239,15 @@ async function openHabitItem(page, itemId) {
   }
   await page.locator(`[data-testid="habit-item-go"][data-item="${itemId}"]`).click()
   await page.waitForSelector(`[data-testid="habit-quiz"][data-item="${itemId}"]`, { timeout: 5000 })
+}
+/** 答对后进下一题：弹框开着点框内主按钮（race 无弹框，点题下 habit-next）。 */
+async function clickHabitNext(page) {
+  if ((await page.locator('[data-testid="result-dialog-next"]').count()) > 0) {
+    await page.locator('[data-testid="result-dialog-next"]').click()
+  } else {
+    await page.locator('[data-testid="habit-next"]').click()
+  }
+  await sleep(200)
 }
 /** 按 kind 答对一道习惯题（choice 可先答错一次；sort 可先排错一次） */
 async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
@@ -246,11 +259,18 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
     if (wrongFirst) {
       const wrongIdx = (step.answer + 1) % step.options.length
       await clickHabitOptionText(page, step.options[wrongIdx])
-      await page.waitForSelector('[data-testid="habit-hint"]', { timeout: 5000 })
-      const hintText = await page.locator('[data-testid="habit-hint"]').innerText()
-      assert(hintText.includes(HABIT_COPY['habit-wrong']), `答错提示应含清单文案，实际：${hintText}`)
-      assert(hintText.includes(step.hint), `答错提示应含 hint，实际：${hintText}`)
-      assert(hintText.includes(step.explain), `choice 答错也应显示讲解，实际：${hintText}`)
+      // choice 答错进结果弹框（2026-12-10）：只有“再选一次”，没有“下一题”；
+      // 框内含 habit-wrong + hint + 讲解，点“再选一次”关框回选项。
+      await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+      const dialogText = await page.locator('[data-testid="result-dialog-body"]').innerText()
+      assert(dialogText.includes(HABIT_COPY['habit-wrong']), `答错框应含清单文案，实际：${dialogText}`)
+      assert(dialogText.includes(step.hint), `答错框应含 hint，实际：${dialogText}`)
+      assert(dialogText.includes(step.explain), `choice 答错框也应显示讲解，实际：${dialogText}`)
+      assert((await page.locator('[data-testid="result-dialog-next"]').count()) === 0, '习惯答错框不应有“下一题”')
+      assert((await page.locator('[data-testid="result-dialog-retry"]').count()) === 1, '习惯答错框应有“再选一次”')
+      await page.locator('[data-testid="result-dialog-retry"]').click()
+      await sleep(200)
+      assert((await page.locator('[data-testid="result-dialog"]').count()) === 0, '点“再选一次”后框应关闭')
       const disabled = await page.locator('[data-testid="habit-quiz"] .option:disabled').count()
       assert(disabled === 0, '答错后选项应仍可点（不罚、重选）')
       assert((await page.locator('[data-testid="habit-feedback"]').count()) === 0, '答错后不应出现答对反馈')
@@ -698,7 +718,7 @@ async function main() {
       for (let i = 0; i < module2.length; i++) {
         await playHabitItem(page, module2[i])
         if (i < module2.length - 1) {
-          await page.locator('[data-testid="habit-next"]').click()
+          await clickHabitNext(page)
           await page.waitForSelector(`[data-testid="habit-quiz"][data-item="${module2[i + 1]}"]`, { timeout: 5000 })
         }
       }
@@ -711,8 +731,8 @@ async function main() {
       assert(st.medals['H-M2'], '模块 2 做完后应授勋章 H-M2')
       assert(Object.keys(st.answered).length === 10, `模块 2 做完后已答应为 10，实际 ${Object.keys(st.answered).length}`)
       const medalAt = st.medals['H-M2']
-      // 首页与习惯列表进度行
-      await page.locator('.quiz-header .back').click()
+      // 首页与习惯列表进度行：庆祝在弹框里，点框内主按钮（已无未答题 → 回生活习惯小岛）
+      await page.locator('[data-testid="result-dialog-next"]').click()
       await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
       assert((await page.locator('[data-testid="habit-box-count"]').innerText()).trim() === '1', '宝盒计数应为 1')
       const slotState = await page.locator('[data-testid="habit-slot"][data-module="2"]').getAttribute('data-state')
@@ -814,7 +834,8 @@ async function main() {
       // 预览里 5 模块各答 1 道：H1-04、H2-01、H3-02、H4-01、H5-01（均为 choice）
       for (const itemId of ['H1-04', 'H2-01', 'H3-02', 'H4-01', 'H5-01']) {
         await playHabitItem(page, itemId)
-        await page.locator('.quiz-header .back').click()
+        // 答对后弹框开着：点框内“回生活习惯小岛”关框回列表（题下返回被遮罩盖住）
+        await page.locator('[data-testid="result-dialog-back"]').click()
         await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
       }
       // 预览里通关模块 2（10 项全答）：庆祝块只显示预览提示，不发勋章
@@ -822,7 +843,7 @@ async function main() {
       for (let i = 0; i < module2.length; i++) {
         await playHabitItem(page, module2[i])
         if (i < module2.length - 1) {
-          await page.locator('[data-testid="habit-next"]').click()
+          await clickHabitNext(page)
           await page.waitForSelector(`[data-testid="habit-quiz"][data-item="${module2[i + 1]}"]`, { timeout: 5000 })
         }
       }
@@ -830,7 +851,8 @@ async function main() {
       const celebrate = await page.locator('[data-testid="habit-celebrate"]').innerText()
       assert(celebrate.includes(HABIT_COPY['habit-preview-note']), `预览庆祝块应显示清单里的预览提示，实际：${celebrate}`)
       assert(!celebrate.includes(HABIT_COPY['habit-m2-reward']), '预览庆祝块不应显示奖励语')
-      await page.locator('.quiz-header .back').click()
+      // 庆祝在弹框里：点框内主按钮（已无未答题 → 回生活习惯小岛）
+      await page.locator('[data-testid="result-dialog-next"]').click()
       await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
       assert((await page.locator('[data-testid="habit-box-count"]').innerText()).trim() === '0', '预览通关后宝盒仍应为 0')
       // 清除按钮在预览下保持禁用（点不下去，即不执行清除）
@@ -864,7 +886,8 @@ async function main() {
         // choice 做题 + 反馈
         await playHabitItem(page, 'H1-03', { wrongFirst: true })
         await assertNoOverflow(page, `${vp.width}px choice 反馈`)
-        await page.locator('.quiz-header .back').click()
+        // 答对后弹框开着：点框内“回生活习惯小岛”关框回列表
+        await page.locator('[data-testid="result-dialog-back"]').click()
         await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
         // match 做题
         await openHabitItem(page, 'H1-01')
@@ -976,17 +999,22 @@ async function main() {
         listenSegs.includes(item.scenario) && listenSegs.includes(item.steps[0].question),
         `听一听应先后读出情景与问题，实际新增：${JSON.stringify(listenSegs)}`,
       )
-      // 答错：读 habit-wrong + hint + explain
+      // 答错：读 habit-wrong + hint + explain（框内结论段与原来 inline 提示同一份）
       const beforeWrong = (await spokenTexts(page)).length
       const wrongIdx = (item.steps[0].answer + 1) % item.steps[0].options.length
       await clickHabitOptionText(page, item.steps[0].options[wrongIdx])
-      await page.waitForSelector('[data-testid="habit-hint"]', { timeout: 5000 })
+      await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+      assert((await page.locator('[data-testid="result-dialog-retry"]').count()) === 1, 'choice 答错框应有“再选一次”')
       await waitSpokenCount(page, beforeWrong + 3)
       spoken = await spokenTexts(page)
       const wrongSegs = spoken.slice(beforeWrong)
       assert(wrongSegs.includes(HABIT_COPY['habit-wrong']), `答错朗读应含 habit-wrong，实际：${JSON.stringify(wrongSegs)}`)
       assert(wrongSegs.includes(item.steps[0].hint), `答错朗读应含 hint，实际：${JSON.stringify(wrongSegs)}`)
       assert(wrongSegs.includes(item.steps[0].explain), `答错朗读应含 explain，实际：${JSON.stringify(wrongSegs)}`)
+      // 弹框盖住选项：先点“再选一次”关框回选项，再答对
+      await page.locator('[data-testid="result-dialog-retry"]').click()
+      await sleep(200)
+      assert((await page.locator('[data-testid="result-dialog"]').count()) === 0, '点“再选一次”后框应关闭')
       // 答对：读 habit-correct + explain
       const beforeRight = (await spokenTexts(page)).length
       await clickHabitOptionText(page, item.steps[0].options[item.steps[0].answer])
@@ -1076,6 +1104,30 @@ async function main() {
       assert((await page.locator('[data-testid="habit-speak"]').count()) === 1, '吃饭小比赛仍应有“听一听”按钮')
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
       return 'intro 5/5 可读；choice/match/sort 再读选项按显示顺序；race 无按钮'
+    } finally { await ctx.close() }
+  })
+
+  // ⑩ 题目列表沉底 + 结果弹框（2026-12-10）：模块页 chips 未答在前、已答在后；
+  // 答对框点“下一题”跳到下一道未答题（跳过已答题）
+  await check('题 chips 沉底 + 答对下一题跳未答题', async () => {
+    const { ctx, page } = await newPage({ [HABITS_KEY]: habitsSeed(['H1-02', 'H1-05']) })
+    try {
+      await gotoHome(page, base)
+      await gotoHabits(page)
+      await page.locator('[data-testid="habit-module-card"][data-module="1"]').click()
+      await page.waitForSelector('[data-testid="habit-item-go"]', { timeout: 5000 })
+      const chipSel = '[data-testid="habit-module-card"][data-module="1"] [data-testid="habit-item-go"]'
+      const ids = await page.$$eval(chipSel, (els) => els.map((el) => el.getAttribute('data-item')))
+      const expected = ['H1-01', 'H1-03', 'H1-04', 'H1-06', 'H1-07', 'H1-08', 'H1-09', 'H1-10', 'H1-02', 'H1-05']
+      assert(JSON.stringify(ids) === JSON.stringify(expected), `chips 顺序应为 ${expected.join(',')}，实际：${ids.join(',')}`)
+      const firstText = (await page.locator(chipSel).first().innerText()).trim()
+      assert(firstText.includes('▶'), `第一项应带 ▶ 下一道标记，实际：${firstText}`)
+      // 做 H1-01 答对 → 框内“下一题”应跳到 H1-03（跳过已答的 H1-02）
+      await playHabitItem(page, 'H1-01')
+      await clickHabitNext(page)
+      await page.waitForSelector('[data-testid="habit-quiz"][data-item="H1-03"]', { timeout: 5000 })
+      assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
+      return 'chips 沉底；H1-01 → 下一题 → H1-03'
     } finally { await ctx.close() }
   })
 

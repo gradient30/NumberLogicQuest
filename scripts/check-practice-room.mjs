@@ -122,10 +122,18 @@ console.log(`等式验算: ${eqChecked} 道`)
 if (levels[1] !== 17 || levels[2] !== 24 || levels[3] !== 19) {
   errors.push(`难度分布应为 L1=17 L2=24 L3=19，实际 L1=${levels[1]} L2=${levels[2]} L3=${levels[3]}`)
 }
+// 结果弹框（2026-12-10，静态断言）：练功房答错框有队尾重练小字、无重来按钮；
+// 弹框 testid 与 ResultDialog 就位。
+const appSrc = readFileSync(path.join(dir, '..', 'src', 'App.tsx'), 'utf8')
+if (!appSrc.includes('这道题会回到组末再练一次')) errors.push('练功房答错弹框缺“这道题会回到组末再练一次”小字')
+if (!appSrc.includes('ResultDialog')) errors.push('App.tsx 缺 ResultDialog 组件')
+for (const t of ['result-dialog', 'result-dialog-title', 'result-dialog-body', 'result-dialog-next', 'result-dialog-retry', 'result-dialog-back', 'result-dialog-listen']) {
+  if (!appSrc.includes(`data-testid="${t}"`)) errors.push(`App.tsx 缺弹框 testid ${t}`)
+}
 if (errors.length) {
   console.log(`\n❌ 发现 ${errors.length} 个错误:`)
   errors.forEach((e) => console.log(' - ' + e))
   process.exit(1)
 } else {
-  console.log('\n✅ 练功房内容稿全部检查通过（结构/星级/单句情景/无禁用词/数字≤100/等式逐题验算/提示不泄露/凑十歌就位）')
+  console.log('\n✅ 练功房内容稿全部检查通过（结构/星级/单句情景/无禁用词/数字≤100/等式逐题验算/提示不泄露/凑十歌就位＋结果弹框静态断言）')
 }

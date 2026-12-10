@@ -582,6 +582,8 @@ async function main() {
         const beforeAudio = await audioPlayedCount(page)
         await clickOption(page, q.options[q.answer])
         await page.waitForSelector('.correct-box', { timeout: 5000 })
+        // 答对反馈已搬进结果弹框（2026-12-10）：correct-box 在框内
+        assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '答对反馈应在结果弹框里')
         await waitAudioPlayed(page, beforeAudio + 4)
         const paths = await audioPaths(fetchLog)
         assert(paths.length === 4, `应请求 4 段音频，实际 ${paths.length}：${JSON.stringify(paths)}`)
@@ -657,6 +659,7 @@ async function main() {
         const beforeAudio = await audioPlayedCount(page)
         await clickOption(page, wrongText)
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
+        assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '答错反馈应在结果弹框里')
         const shown = (await page.locator('.wrong-box .explain').innerText()).trim()
         assert(shown === stripWrongPrefix(q.explain), `显示讲解不符：${JSON.stringify(shown)}`)
         assert(!shown.startsWith('太棒了') && !shown.startsWith('答对'), `显示讲解仍带前缀：${shown}`)
@@ -923,30 +926,53 @@ async function main() {
   {
     const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
     try {
-      await check('⑫d3 反馈播报中点“再读选项”：停反馈、改读选项', async () => {
+      // 2026-12-10 弹框后改写：反馈播报中题面“再读选项”被遮罩挡住（设计 §4：
+      // 框打开时题面按钮不可点，框内自带“再听一遍”）；等价动作是框内“再听一遍”重读反馈。
+      await check('⑫d3 反馈播报中题面“再读选项”被遮罩挡住、框内“再听一遍”重读反馈', async () => {
+        routes.clear()
+        fetchLog.length = 0
         await gotoHome(page, base)
         await openFirstQuiz(page)
         const q = await quizQuestion(page)
-        const labels = await displayedOptionLabels(page)
-        const want = expectedReadOptionSegments(labels)
-        const wrongLabel = labels.find((t) => t !== q.options[q.answer] && stripEmoji(t) !== '')
-        assert(wrongLabel !== undefined, `应有带文本的错误选项，实际 ${JSON.stringify(labels)}`)
-        const firstSeg = `选择了${stripEmoji(wrongLabel)}`
-        const firstUrl = await cacheUrlFor(CLOUD_VOICES[0], firstSeg)
-        routes.set(firstUrl, { ...audioBody('audio/mpeg'), delayMs: 3000 })
-        const before = await spokenCount(page)
-        await clickOption(page, wrongLabel)
-        await waitForFetch(fetchLog, firstUrl)
-        await page.locator('[data-testid="read-options"]').click({ force: true })
-        await page.waitForFunction((n) => window.__spoken.length >= n, before + want.length, { timeout: 5000 })
-        const got = await spokenTail(page, want.length)
-        assert(JSON.stringify(got) === JSON.stringify(want), `切换后应读选项，实际 ${JSON.stringify(got)}，期望 ${JSON.stringify(want)}`)
-        const paths = await audioPaths(fetchLog)
+        const wrongText = q.options.find((o) => o !== q.options[q.answer])
+        const prefixText = `答错了，正确答案是 ${q.options[q.answer]}。`
+        const pickedUrl = await cacheUrlFor(CLOUD_VOICES[0], pickedMathText(wrongText))
+        const thinkUrl = await cacheUrlFor(CLOUD_VOICES[0], '再想一想。')
+        const prefixUrl = await cacheUrlFor(CLOUD_VOICES[0], prefixText)
+        const explainUrl = await cacheUrlFor(CLOUD_VOICES[0], q.explain)
+        const segUrls = [pickedUrl, thinkUrl, prefixUrl, explainUrl]
+        for (const u of segUrls) routes.set(u, audioBody('audio/mpeg'))
+        const beforeAudio = await audioPlayedCount(page)
+        await clickOption(page, wrongText)
+        await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+        // 题面“再读选项”被遮罩盖住：其中心点的最上层元素应在弹框内
+        const covered = await page.evaluate(() => {
+          const btn = document.querySelector('[data-testid="read-options"]')
+          if (!btn) return false
+          const r = btn.getBoundingClientRect()
+          const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+          return !!at?.closest('[data-testid="result-dialog"]')
+        })
+        assert(covered, '弹框打开时题面“再读选项”应被遮罩挡住（点不到）')
+        // 原反馈四段播完（同 ⑨ 的观测方式：音频播放计数 + fetchLog 地址）
+        await waitAudioPlayed(page, beforeAudio + 4)
+        // cacheUrlFor 返回的已是相对路径 /audio/<hash>.mp3，与 audioPaths 的 pathname 口径一致
+        const segPaths = segUrls
+        const firstPaths = (await audioPaths(fetchLog)).slice(-4)
         assert(
-          paths.filter((p) => p === firstUrl).length === 1,
-          `反馈首段只应请求一次，实际请求：${JSON.stringify(paths)}`,
+          JSON.stringify(firstPaths) === JSON.stringify(segPaths),
+          `原反馈四段地址不符：${JSON.stringify(firstPaths)}`,
         )
-        return '反馈取流中途点“再读选项”：停反馈、读出全部选项'
+        // 框内“再听一遍”：重读同一四段（再取 4 段、地址相同），框保持打开
+        await page.locator('[data-testid="result-dialog-listen"]').click()
+        await waitAudioPlayed(page, beforeAudio + 8, 15000)
+        const secondPaths = (await audioPaths(fetchLog)).slice(-4)
+        assert(
+          JSON.stringify(secondPaths) === JSON.stringify(segPaths),
+          `再听一遍四段地址不符：${JSON.stringify(secondPaths)}`,
+        )
+        assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '点“再听一遍”后框应仍开着')
+        return `${q.id} 遮罩盖住题面再读选项；框内再听一遍重读反馈四段`
       })
     } finally {
       await ctx.close()

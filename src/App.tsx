@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { MODULES, moduleOf } from './data/types'
 import type { Question } from './data/types'
 import { QUESTIONS, questionsOfModule, questionById } from './data/questions'
@@ -1363,6 +1364,79 @@ function VoicePicker({ supported }: { supported: boolean }) {
   )
 }
 
+// ---------- 结果弹框（设计 §2：六种模式共用外壳，内容按模式配） ----------
+// .result-dialog 本身就是遮罩：点遮罩不关，只有关框内按钮；Esc/Enter = 主按钮
+// （无主按钮时 = 再选一次/再做一次）；焦点进框时移到标题，关框后回到做题页
+// （.quiz-card/.magic-card 带 tabIndex={-1} 可聚焦）；框打开时键盘 1–4/A–D
+// 由做题页键盘 effect 的 dialogOpen 守门失效。框内“再听一遍”重读框内结论。
+function ResultDialog(props: {
+  title: string
+  children: ReactNode
+  primaryLabel?: string
+  onPrimary?: () => void
+  retryLabel?: string
+  onRetry?: () => void
+  secondaryLabel?: string
+  onSecondary?: () => void
+  onListen: () => void
+}) {
+  const titleRef = useRef<HTMLHeadingElement | null>(null)
+  const primaryRef = useRef<(() => void) | null>(null)
+  primaryRef.current = props.onPrimary ?? props.onRetry ?? null
+  useEffect(() => {
+    titleRef.current?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        primaryRef.current?.()
+      } else if (e.key === 'Enter') {
+        // 焦点已在框内按钮上时交给按钮自己的 click，不双重触发。
+        const t = e.target as HTMLElement | null
+        if (t && (t.tagName === 'BUTTON' || t.tagName === 'A')) return
+        e.preventDefault()
+        primaryRef.current?.()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      // 关框后焦点回到做题页卡片（带 tabIndex={-1}）。
+      document.querySelector<HTMLElement>('.quiz-card, .magic-card')?.focus()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <div className="result-dialog" data-testid="result-dialog" role="dialog" aria-modal="true" aria-labelledby="result-dialog-title">
+      <div className="result-dialog-card">
+        <h2 id="result-dialog-title" className="result-dialog-title" data-testid="result-dialog-title" tabIndex={-1} ref={titleRef}>
+          {props.title}
+        </h2>
+        <div className="result-dialog-body" data-testid="result-dialog-body">{props.children}</div>
+        <div className="result-dialog-actions">
+          {props.primaryLabel && props.onPrimary && (
+            <button type="button" className="primary" data-testid="result-dialog-next" onClick={props.onPrimary}>
+              {props.primaryLabel}
+            </button>
+          )}
+          {props.retryLabel && props.onRetry && (
+            <button type="button" className="result-dialog-secondary" data-testid="result-dialog-retry" onClick={props.onRetry}>
+              {props.retryLabel}
+            </button>
+          )}
+          {props.secondaryLabel && props.onSecondary && (
+            <button type="button" className="result-dialog-secondary" data-testid="result-dialog-back" onClick={props.onSecondary}>
+              {props.secondaryLabel}
+            </button>
+          )}
+          <button type="button" className="result-dialog-listen" data-testid="result-dialog-listen" onClick={props.onListen}>
+            🔊 再听一遍
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [view, setView] = useState<View>({ name: 'home' })
   const [progress, setProgress] = useState<Progress>(() => loadProgress())
@@ -1415,6 +1489,10 @@ export default function App() {
   const [habitPlateChoices, setHabitPlateChoices] = useState<number[]>([])
   const [habitCelebrate, setHabitCelebrate] = useState<{ module: number } | null>(null)
   const [habitSession, setHabitSession] = useState<Record<string, boolean>>({})
+  // 习惯岛框内结论的朗读段落（与 pick 时 habitSpeak 读的段落同一份）：
+  // “再听一遍”重读它；match 答对的“选择了X”前缀无法从 pairs 反推，故在
+  // 反馈朗读处记下来。只读不写进度。
+  const lastHabitFeedback = useRef<string[]>([])
   const [raceRunning, setRaceRunning] = useState(false)
   const [raceLeft, setRaceLeft] = useState(60)
   const [raceEaten, setRaceEaten] = useState<string[]>([])
@@ -1447,6 +1525,9 @@ export default function App() {
   const [magicSolved, setMagicSolved] = useState(false)
   const [magicOptionOrder, setMagicOptionOrder] = useState<number[]>([])
   const [magicPraise, setMagicPraise] = useState(PRAISES[0])
+  // 魔法圆点第三态（§1.3）：本轮答错过的题标琥珀色；答对后变 on，不再标错。
+  // 只在内存里；预览下不写（与 magicDone 的 P0 口径一致）。
+  const [magicWrongDone, setMagicWrongDone] = useState<Record<string, boolean>>({})
   // 锁卡点按后的提示（原因 + 直达按钮，不报错）
   const [lockNotice, setLockNotice] = useState<{ text: string; actionLabel: string; action: () => void } | null>(null)
   // 打印练习状态
@@ -1673,6 +1754,7 @@ export default function App() {
     setMagicStage('intro')
     setMagicPos(0)
     setMagicDone({})
+    setMagicWrongDone({})
     setMagicWrong(false)
     setMagicPicked(null)
     setMagicSolved(false)
@@ -1690,6 +1772,7 @@ export default function App() {
     setMagicStage('quiz')
     setMagicPos(0)
     setMagicDone({})
+    setMagicWrongDone({})
     setMagicWrong(false)
     setMagicPicked(null)
     setMagicSolved(false)
@@ -1727,6 +1810,8 @@ export default function App() {
       }
     } else {
       setMagicWrong(true)
+      // 圆点第三态：本轮答错过的题标琥珀色（预览下不写，与 magicDone 同口径）。
+      if (!preview) setMagicWrongDone((prev) => ({ ...prev, [q.id]: true }))
       if (speechSupported) {
         speakSource.current = 'feedback'
         setSpeaking(true)
@@ -1801,6 +1886,21 @@ export default function App() {
   function habitAnsweredHere(itemId: string): boolean {
     return !!habits.answered[itemId] || !!habitSession[itemId]
   }
+  // 习惯岛题 chips 沉底（§1.1.1，全站唯一落点）：稳定分区——未答在前（保持原序）、
+  // 已答在后（保持原序），每题恰好一次；依赖 answered/session 变化才重算。
+  // 预览下 habitSession 也算“已答”（现行 habitAnsweredHere 口径不变）。
+  const habitOrderedItems = useMemo(() => {
+    const out: Record<number, HabitItem[]> = {}
+    for (const m of HABIT_MODULES) {
+      const items = itemsOfModule(m.id)
+      out[m.id] = [
+        ...items.filter((it) => !habitAnsweredHere(it.id)),
+        ...items.filter((it) => habitAnsweredHere(it.id)),
+      ]
+    }
+    return out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [habits.answered, habitSession])
   function habitResetChoiceOrder(item: HabitItem, stepIdx: number) {
     const step = item.steps[stepIdx]
     if (step) setHabitChoiceOrder(shuffle(step.options.map((_, i) => i)))
@@ -1876,6 +1976,29 @@ export default function App() {
     setSpeaking(true)
     void speakSegments(texts, { onEnd: () => setSpeaking(false) })
   }
+  // 习惯岛反馈朗读（进弹框的结论段）：与 habitSpeak 同一调用，只多记一段，
+  // 供框内“再听一遍”重读；不写任何进度。
+  function habitSpeakFeedback(texts: string[]) {
+    lastHabitFeedback.current = texts
+    habitSpeak(texts)
+  }
+  // 习惯岛框内“再选一次”（§3-6）：关框回选项，原地重选，不罚；
+  // 只重置内存状态（habitWrong/habitPicked），预览下同样不写进度。
+  function habitReselect() {
+    stopCurrentSpeech()
+    setHabitWrong(false)
+    setHabitPicked(null)
+  }
+  // 习惯岛框内“再听一遍”：停掉当前朗读、重读 pick 时记下的反馈段落（与自动读同一份）。
+  function listenHabitFeedback() {
+    if (!speechSupported) return
+    stopCurrentSpeech()
+    const segs = lastHabitFeedback.current
+    if (segs.length === 0) return
+    speakSource.current = 'feedback'
+    setSpeaking(true)
+    void speakSegments(segs, { onEnd: () => setSpeaking(false) })
+  }
   function habitSpeakQuestion() {
     const item = habitCurrentItem()
     if (!item) return
@@ -1926,7 +2049,7 @@ export default function App() {
       }
       setHabitSolved(true)
       const celebrated = finishHabitItem(item, true)
-      habitSpeak(
+      habitSpeakFeedback(
         celebrated && !preview
           ? [HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
           : [HABIT_COPY['habit-correct'], step.explain],
@@ -1934,7 +2057,7 @@ export default function App() {
     } else {
       setHabitWrong(true)
       // choice / plate 答错也显示讲解并朗读（讲解含推理链，仍可重选，不罚）。
-      habitSpeak([HABIT_COPY['habit-wrong'], step.hint, step.explain])
+      habitSpeakFeedback([HABIT_COPY['habit-wrong'], step.hint, step.explain])
     }
   }
   // match：左右两列连线；先点一列一张，再点另一列一张判定；对了画绿线，
@@ -1974,19 +2097,19 @@ export default function App() {
       if (pairs2.length === 3) {
         setHabitSolved(true)
         const celebrated = finishHabitItem(item, true)
-        habitSpeak(
+        habitSpeakFeedback(
           celebrated && !preview
             ? [pickedText, HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
             : [pickedText, HABIT_COPY['habit-correct'], step.explain],
         )
       } else {
-        habitSpeak([pickedText, HABIT_COPY['habit-correct'], step.explain])
+        habitSpeakFeedback([pickedText, HABIT_COPY['habit-correct'], step.explain])
       }
     } else {
       setHabitMatchBad({ left, right })
       setHabitMatchSel(null)
       setHabitWrong(true)
-      habitSpeak([pickedText, HABIT_COPY['habit-wrong'], step.hint])
+      habitSpeakFeedback([pickedText, HABIT_COPY['habit-wrong'], step.hint])
       const itemId = item.id
       if (habitMatchBadTimer.current !== null) window.clearTimeout(habitMatchBadTimer.current)
       habitMatchBadTimer.current = window.setTimeout(() => {
@@ -2012,14 +2135,14 @@ export default function App() {
       if (JSON.stringify(origSeq) === JSON.stringify(step.answer)) {
         setHabitSolved(true)
         const celebrated = finishHabitItem(item, true)
-        habitSpeak(
+        habitSpeakFeedback(
           celebrated && !preview
             ? [HABIT_COPY['habit-correct'], step.explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
             : [HABIT_COPY['habit-correct'], step.explain],
         )
       } else {
         setHabitWrong(true)
-        habitSpeak([HABIT_COPY['habit-wrong'], step.hint])
+        habitSpeakFeedback([HABIT_COPY['habit-wrong'], step.hint])
       }
     }
   }
@@ -2059,13 +2182,24 @@ export default function App() {
       setRaceChewing((cur) => (cur === food ? null : cur))
     }, 600)
   }
+  // 习惯岛“下一题”向空间版对齐（§3-10）：跳到下一道未答题，到底后回第一道
+  // 未答题，都没有则回模块页；与 chips 沉底同一方向（列表第一项 = 下一题去向）。
   function goNextHabit() {
     if (view.name !== 'habit-quiz') return
     stopVoice()
     setSpeaking(false)
     const items = itemsOfModule(view.module)
-    if (view.index + 1 < items.length) openHabitQuiz(view.module, view.index + 1)
-    else setView({ name: 'habits' })
+    const nextIdx = items.findIndex((it, i) => i > view.index && !habitAnsweredHere(it.id))
+    if (nextIdx >= 0) {
+      openHabitQuiz(view.module, nextIdx)
+      return
+    }
+    const firstIdx = items.findIndex((it) => !habitAnsweredHere(it.id))
+    if (firstIdx >= 0) {
+      openHabitQuiz(view.module, firstIdx)
+      return
+    }
+    setView({ name: 'habits' })
   }
 
   // ---------- 做题页共享逻辑（放顶层，供键盘操作复用） ----------
@@ -2096,6 +2230,76 @@ export default function App() {
   const threeStepData =
     threeStepResult && 'data' in threeStepResult ? threeStepResult.data : null
   const guiding = threeStepData !== null && !solved
+
+  // ---------- 结果弹框派生状态（设计 §2：框只是反馈的容器，判定与记录逻辑不动） ----------
+  // 数学侧弹框打开 ⟺ 本题已结算且未进结果卡；魔法只答对弹框；习惯岛 choice/plate
+  // 答对弹框、答错（仅 choice 与 plate 最后一步）弹框，match/sort 单错与 race 不弹框。
+  const habitDialogItem = view.name === 'habit-quiz' ? habitCurrentItem() : null
+  const habitDialogWrong =
+    !!habitDialogItem &&
+    habitWrong &&
+    !habitSolved &&
+    (habitDialogItem.kind === 'choice' ||
+      (habitDialogItem.kind === 'plate' && habitStep === habitDialogItem.steps.length - 1))
+  const habitDialogOpen = view.name === 'habit-quiz' && (habitSolved || habitDialogWrong)
+  const mathDialogOpen =
+    (view.name === 'quiz' ||
+      view.name === 'practice-quiz' ||
+      view.name === 'ladder-quiz' ||
+      view.name === 'wrong-review') &&
+    solved &&
+    !lqResult &&
+    !wrongResult &&
+    !practiceResult
+  const magicDialogOpen = view.name === 'magic' && magicStage === 'quiz' && magicSolved
+  const dialogOpen = mathDialogOpen || magicDialogOpen || habitDialogOpen
+
+  // 数学侧框内结论的朗读段落 = pickOption 读过的反馈段落，一字不改（§4）：
+  // 答对 [选择了X, 表扬语, 讲解]（岛题/错题重练追加“加 1 颗星星”），
+  // 答错 [选择了X, 再想一想。, 答错了，正确答案是 X。, 讲解]。
+  // 新增小字（错题本/组末重练）只显示、不朗读——不进这个段表。
+  function mathFeedbackSegments(): string[] {
+    if (!quizQ || picked === null) return []
+    const pickedWord = stripEmoji(quizQ.options[picked])
+    const head = pickedWord ? [`选择了${pickedWord}`] : []
+    if (picked === quizQ.answer) {
+      return [
+        ...head,
+        stripEmoji(praise),
+        quizQ.explain,
+        ...(view.name === 'practice-quiz' || view.name === 'ladder-quiz' ? [] : ['加 1 颗星星']),
+      ]
+    }
+    return [...head, '再想一想。', `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。`, quizQ.explain]
+  }
+
+  // 框内“再听一遍”（数学侧）：停掉当前朗读、重读框内结论段落。
+  function listenMathFeedback() {
+    if (!speechSupported) return
+    stopCurrentSpeech()
+    const segs = mathFeedbackSegments()
+    if (segs.length === 0) return
+    speakSource.current = 'feedback'
+    setSpeaking(true)
+    void speakSegments(segs, { onEnd: () => setSpeaking(false) })
+  }
+
+  // 阶梯训练“再做一次”（§3-3）：训练只记覆盖、不记分，同一题立即重做；
+  // 只重置内存做题状态（picked/solved/选项顺序），不碰 lqRound 与任何成绩、
+  // 测验资格；题干重读一遍。预览下同样只走内存状态。
+  function retryLadderTrain() {
+    if (view.name !== 'ladder-quiz' || view.mode !== 'train' || !quizQ) return
+    stopCurrentSpeech()
+    setPicked(null)
+    setSolved(false)
+    setShowHint(false)
+    setOptionOrder(shuffle(quizQ.options.map((_, i) => i)))
+    if (speechSupported) {
+      speakSource.current = 'question'
+      setSpeaking(true)
+      void speakVoiceText(`${quizQ.story} ${quizQ.question}`, { onEnd: () => setSpeaking(false) })
+    }
+  }
 
   function pickOption(i: number) {
     if (!quizQ || solved || (view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review')) return
@@ -2225,6 +2429,9 @@ export default function App() {
   }
 
   function goNextQuiz() {
+    // 点框内“下一题”先停读再跳转（设计 §4：停读推广到全部模式；键盘 Enter 同走这里）。
+    stopVoice()
+    setSpeaking(false)
     if (view.name === 'ladder-quiz') {
       if (lqPos + 1 < lqQueue.length) {
         const nextQ = ladderQuestionById(lqQueue[lqPos + 1])
@@ -2266,7 +2473,11 @@ export default function App() {
       if (view.index + 1 < qs.length) {
         openQuiz(view.module, view.index + 1)
       } else {
-        setView({ name: 'home' })
+        // 岛内末题：找下一道未答题（与空间版 nextUndone 对齐，§7-3），没有则回首页/地图。
+        // 本题排除在外（预览下本题未记 progress，避免原地循环）。
+        const nextIdx = qs.findIndex((q, i) => i !== view.index && !progress.answered[q.id])
+        if (nextIdx >= 0) openQuiz(view.module, nextIdx)
+        else setView({ name: 'home' })
       }
       return
     }
@@ -2444,6 +2655,8 @@ export default function App() {
   useEffect(() => {
     if ((view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review') || !quizQ) return
     const onKey = (e: KeyboardEvent) => {
+      // 弹框打开时键盘选答案/换题/Enter 全部失效，由弹框自己接管 Esc/Enter=主按钮。
+      if (dialogOpen) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const k = e.key.toLowerCase()
       const order =
@@ -2480,7 +2693,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [view, quizQ, optionOrder, solved, showHint, guiding, threeStepData, threeStepIdx, threeStepOrder])
+  }, [view, quizQ, optionOrder, solved, showHint, guiding, threeStepData, threeStepIdx, threeStepOrder, dialogOpen])
 
   // ---------- 首页：升级之路 → 勋章墙 → 探险地图（设计稿 §7 顺序） ----------
   if (view.name === 'home') {
@@ -3487,17 +3700,28 @@ export default function App() {
                 已答 {done}/10 题{earned ? ` · ✅ ${m.medal.name}` : ''}
               </p>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {items.map((it, idx) => (
-                  <button
-                    key={it.id}
-                    className="chip-btn"
-                    data-testid="habit-item-go"
-                    data-item={it.id}
-                    onClick={() => openHabitQuiz(m.id, idx)}
-                  >
-                    {habitAnsweredHere(it.id) ? '✅' : '○'} {it.title}
-                  </button>
-                ))}
+                {(() => {
+                  // 沉底分区（§1.1.1）：未答在前、已答在后，各保原序；第一道未答题
+                  // 加 ▶ 下一道标记，已答题弱色；openHabitQuiz 仍用原题号进题。
+                  const ordered = habitOrderedItems[m.id] ?? items
+                  const firstTodo = ordered.find((x) => !habitAnsweredHere(x.id))
+                  return ordered.map((it) => {
+                    const idx = items.indexOf(it)
+                    const answered = habitAnsweredHere(it.id)
+                    return (
+                      <button
+                        key={it.id}
+                        className={'chip-btn' + (answered ? ' done' : '')}
+                        data-testid="habit-item-go"
+                        data-item={it.id}
+                        onClick={() => openHabitQuiz(m.id, idx)}
+                      >
+                        {it.id === firstTodo?.id ? '▶ 下一道 ' : ''}
+                        {answered ? '✅' : '○'} {it.title}
+                      </button>
+                    )
+                  })
+                })()}
               </div>
               <button
                 className="primary"
@@ -3546,6 +3770,8 @@ export default function App() {
           ? readOptionSegments(hSortOrder.map((origIdx) => hItem.steps[0].options[origIdx]))
           : readOptionSegments(hChoiceOrder.map((optIdx) => hStep.options[optIdx]))
     const hIsLast = view.index + 1 >= hItems.length
+    // 弹框主按钮文案：还有未答题 → 下一题；本模块已答完 → 回生活习惯小岛。
+    const hHasNext = hItems.some((it) => !habitAnsweredHere(it.id))
     const hRaceStars = hItem.race ? habitRaceStars(raceEaten.length, hItem.race.starsAt) : 0
     const hPlateSlots: (string | null)[] =
       hItem.kind === 'plate'
@@ -3590,7 +3816,7 @@ export default function App() {
             />
           ))}
         </div>
-        <div className="card quiz-card" data-testid="habit-quiz" data-item={hItem.id} data-kind={hItem.kind}>
+        <div className="card quiz-card" data-testid="habit-quiz" data-item={hItem.id} data-kind={hItem.kind} tabIndex={-1}>
           <h2 className="quiz-title">{hItem.title}</h2>
           {speechSupported && (
             <div className="speak-row">
@@ -3850,11 +4076,13 @@ export default function App() {
             </div>
           )}
 
-          {habitWrong && !habitSolved && (
+          {/* 答错 inline 提示只留不弹框的情形（match 单对配错、sort 选错顺序、
+              plate 中间步骤答错）；choice 与 plate 最后一步答错进弹框，不留两份。 */}
+          {habitWrong && !habitSolved && (hItem.kind === 'match' || hItem.kind === 'sort' || (hItem.kind === 'plate' && habitStep < hItem.steps.length - 1)) && (
             <div className="feedback wrong-box" data-testid="habit-hint">
               <div>{HABIT_COPY['habit-wrong']}</div>
               <div className="hint-line">💡 {hStep.hint}</div>
-              {(hItem.kind === 'choice' || hItem.kind === 'plate') && (
+              {hItem.kind === 'plate' && (
                 <div className="explain">{hStep.explain}</div>
               )}
               {hItem.kind === 'sort' && (
@@ -3872,38 +4100,75 @@ export default function App() {
             </div>
           )}
 
-          {habitSolved && (hItem.kind === 'choice' || hItem.kind === 'match' || hItem.kind === 'sort' || hItem.kind === 'plate') && (
-            <div className="feedback correct-box pop" data-testid="habit-feedback">
-              <div className="praise">{HABIT_COPY['habit-correct']}</div>
-              <div className="explain">{hSolvedStep.explain}</div>
-            </div>
-          )}
+          {/* 答对反馈与勋章庆祝已整体搬进结果弹框（见本页末尾），题下不留两份。 */}
 
-          {habitCelebrate && (
-            <div className="feedback correct-box pop" data-testid="habit-celebrate">
-              <div className="praise habit-star-pop">
-                <HabitImage
-                  file={habitMedalImage(habitCelebrate.module)}
-                  alt={HABIT_MODULES.find((m) => m.id === habitCelebrate.module)?.medal.name ?? '勋章'}
-                  className="habit-medal-img"
-                  fallback={<span>⭐</span>}
-                />{' '}
-                {HABIT_COPY['habit-module-complete']}
-              </div>
-              {preview ? (
-                <div className="explain">{HABIT_COPY['habit-preview-note']}</div>
-              ) : (
-                <div className="explain">{HABIT_COPY[`habit-m${habitCelebrate.module}-reward`]}</div>
-              )}
-            </div>
-          )}
-
-          {(habitSolved || raceDone) && (
+          {/* race 本批不动（§3-8）：仍用现有结果块 + 题下“下一题”按钮。 */}
+          {raceDone && (
             <button className="primary" data-testid="habit-next" onClick={goNextHabit}>
               {hIsLast ? '回生活习惯小岛 ▶' : '下一题 ▶'}
             </button>
           )}
         </div>
+        {/* 习惯岛结果弹框（§2.6）：答对框有“下一题”，答错框只有“再选一次”、
+            没有“下一题”；勋章庆祝内容并入答对框。 */}
+        {habitDialogOpen && habitSolved && (
+          <ResultDialog
+            title="✅ 做对啦！"
+            primaryLabel={hHasNext ? '下一题 ▶' : '回生活习惯小岛 ▶'}
+            onPrimary={() => {
+              stopCurrentSpeech()
+              goNextHabit()
+            }}
+            secondaryLabel="回生活习惯小岛"
+            onSecondary={() => {
+              stopCurrentSpeech()
+              setView({ name: 'habits' })
+            }}
+            onListen={listenHabitFeedback}
+          >
+            <div className="feedback correct-box pop" data-testid="habit-feedback">
+              <div className="praise">{HABIT_COPY['habit-correct']}</div>
+              <div className="explain">{hSolvedStep.explain}</div>
+            </div>
+            {habitCelebrate && (
+              <div className="feedback correct-box pop" data-testid="habit-celebrate">
+                <div className="praise habit-star-pop">
+                  <HabitImage
+                    file={habitMedalImage(habitCelebrate.module)}
+                    alt={HABIT_MODULES.find((m) => m.id === habitCelebrate.module)?.medal.name ?? '勋章'}
+                    className="habit-medal-img"
+                    fallback={<span>⭐</span>}
+                  />{' '}
+                  {HABIT_COPY['habit-module-complete']}
+                </div>
+                {preview ? (
+                  <div className="explain">{HABIT_COPY['habit-preview-note']}</div>
+                ) : (
+                  <div className="explain">{HABIT_COPY[`habit-m${habitCelebrate.module}-reward`]}</div>
+                )}
+              </div>
+            )}
+          </ResultDialog>
+        )}
+        {habitDialogWrong && (
+          <ResultDialog
+            title="❌ 再想一想"
+            retryLabel="再选一次"
+            onRetry={habitReselect}
+            secondaryLabel="回生活习惯小岛"
+            onSecondary={() => {
+              stopCurrentSpeech()
+              setView({ name: 'habits' })
+            }}
+            onListen={listenHabitFeedback}
+          >
+            <div className="feedback wrong-box">
+              <div>{HABIT_COPY['habit-wrong']}</div>
+              <div className="hint-line">💡 {hStep.hint}</div>
+              <div className="explain">{hStep.explain}</div>
+            </div>
+          </ResultDialog>
+        )}
       </div>
     )
   }
@@ -3948,7 +4213,7 @@ export default function App() {
             {s.char}
           </span>
         ))}
-        <div className="magic-card">
+        <div className="magic-card" tabIndex={-1}>
           <PreviewBanner preview={preview} />
           <button className="back" onClick={() => setView({ name: 'home' })}>
             ← 回首页
@@ -3986,7 +4251,7 @@ export default function App() {
                 {mqs.map((item, i) => (
                   <span
                     key={item.id}
-                    className={'magic-dot' + (magicDone[item.id] ? ' on' : '') + (i === magicPos ? ' now' : '')}
+                    className={'magic-dot' + (magicDone[item.id] ? ' on' : magicWrongDone[item.id] ? ' wrong' : '') + (i === magicPos ? ' now' : '')}
                   />
                 ))}
               </div>
@@ -4050,21 +4315,44 @@ export default function App() {
                   <div className="hint-line">💡 {mq.hint}</div>
                 </div>
               )}
-              {magicSolved && magicPicked === mq.answer && (
-                <div className="feedback correct-box pop">
-                  <div className="praise">{magicPraise}</div>
-                  <div className="explain">{mq.explain}</div>
-                  {mBond && (
-                    <BondDiagram data={mBond} color={def.reward.color} label="分解图" />
-                  )}
-                </div>
-              )}
-              {magicSolved && (
-                <button className="primary" data-testid="magic-next" onClick={goNextMagic}>
-                  {isLastMagic ? '看庆祝 ▶' : '下一题 ▶'}
-                </button>
-              )}
+              {/* 答对反馈已整体搬进结果弹框（见魔法卡末尾）；答错保持 inline 提示 +
+                  原地重选，不弹框（§3-5）。 */}
             </div>
+          )}
+          {/* 魔法结果弹框（§2.5）：只答对弹框；答错不弹框。 */}
+          {magicDialogOpen && (
+            <ResultDialog
+              title="✅ 对了！"
+              primaryLabel={isLastMagic ? '看庆祝 ▶' : '下一题 ▶'}
+              onPrimary={() => {
+                stopCurrentSpeech()
+                goNextMagic()
+              }}
+              secondaryLabel="回首页"
+              onSecondary={() => {
+                stopCurrentSpeech()
+                setView({ name: 'home' })
+              }}
+              onListen={() => {
+                if (!speechSupported) return
+                stopCurrentSpeech()
+                const pickedWord = magicPicked !== null ? stripEmoji(mq.options[magicPicked]) : ''
+                const head = pickedWord ? [`选择了${pickedWord}`] : []
+                speakSource.current = 'feedback'
+                setSpeaking(true)
+                void speakSegments([...head, stripEmoji(magicPraise), mq.explain], {
+                  onEnd: () => setSpeaking(false),
+                })
+              }}
+            >
+              <div className="feedback correct-box pop">
+                <div className="praise">{magicPraise}</div>
+                <div className="explain">{mq.explain}</div>
+                {mBond && (
+                  <BondDiagram data={mBond} color={def.reward.color} label="分解图" />
+                )}
+              </div>
+            </ResultDialog>
           )}
           {magicStage === 'done' && (
             <div className="magic-celebrate" data-testid="magic-celebrate">
@@ -4182,24 +4470,31 @@ export default function App() {
       </header>
 
       <div className="quiz-dots">
-        {qs.map((item, i) => (
-          <span
-            key={item.id}
-            className={
-              'quiz-dot' +
-              (i === quizIndex ? ' current' : '') +
-              ((isPracticeQuiz
-                ? practiceRound[item.id]
-                : isLadderQuiz
-                  ? lqRound[item.id]
-                  : isWrongReview
-                    ? wrongRound[item.id]
-                    : progress.answered[item.id]?.correct)
-                ? ' done'
-                : '')
-            }
-          />
-        ))}
+        {qs.map((item, i) => {
+          // 圆点第三态（§1.3）：本轮/岛屿记录答错 = 琥珀色 wrong；答对 = 绿 done。
+          // round 值 false ⟺ 答错，undefined ⟺ 未答；预览下不写记录，故不标错。
+          const roundVal: boolean | undefined = isPracticeQuiz
+            ? practiceRound[item.id]
+            : isLadderQuiz
+              ? lqRound[item.id]
+              : isWrongReview
+                ? wrongRound[item.id]
+                : progress.answered[item.id]?.correct
+          const dotState = roundVal === true ? ' done' : roundVal === false ? ' wrong' : ''
+          const cls = 'quiz-dot' + (i === quizIndex ? ' current' : '') + dotState
+          // 岛内圆点可点跳题（向空间版对齐，§7-1）；练功房/阶梯/错题重练队列不许跳题，保持不可点。
+          return view.name === 'quiz' ? (
+            <button
+              key={item.id}
+              type="button"
+              className={cls}
+              aria-label={`第 ${i + 1} 题`}
+              onClick={() => openQuiz(quizModule, i)}
+            />
+          ) : (
+            <span key={item.id} className={cls} />
+          )
+        })}
       </div>
 
       {view.name === 'quiz' ? (
@@ -4355,7 +4650,7 @@ export default function App() {
           </button>
         </div>
       ) : (
-      <div className="card quiz-card">
+      <div className="card quiz-card" tabIndex={-1}>
         <div className="quiz-layout">
           <div className="quiz-main">
             <div className="level-stars">
@@ -4464,26 +4759,8 @@ export default function App() {
               })}
             </div>)}
 
-            {solved && picked !== null && picked !== q.answer && (
-              <div className="feedback wrong-box">
-                <div>❌ 答错了，正确答案是 {q.options[q.answer]}</div>
-                <div className="explain">{stripWrongPrefix(q.explain)}</div>
-                {bondDiagram && (
-                  <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />
-                )}
-              </div>
-            )}
-
-            {solved && picked === q.answer && (
-              <div className="feedback correct-box pop">
-                <div className="praise">{praise}</div>
-                <div className="explain">{q.explain}</div>
-                {bondDiagram && (
-                  <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />
-                )}
-                {!isPracticeQuiz && !isLadderQuiz && <div className="stars-earned">⭐ 加 1 颗星星</div>}
-              </div>
-            )}
+            {/* 反馈区与“下一题”按钮已整体搬进结果弹框（见本页末尾），题下不留两份；
+                只留“家长提示”按钮/提示框（未答题时可用）。 */}
 
             {!showHint && !solved && (
               <button className="hint-btn" onClick={() => setShowHint(true)}>
@@ -4491,29 +4768,70 @@ export default function App() {
               </button>
             )}
             {showHint && !solved && <div className="hint-box">💡 {q.hint}</div>}
-
-            {solved && (
-              <button className="primary" onClick={goNextQuiz}>
-                {isPracticeQuiz
-                  ? isLastPractice
-                    ? '完成本组 ▶'
-                    : '下一题 ▶'
-                  : isLadderQuiz
-                    ? isLastLadder
-                      ? '看结果 ▶'
-                      : '下一题 ▶'
-                    : isWrongReview
-                      ? isLastWrong
-                        ? '看结果 ▶'
-                        : '下一题 ▶'
-                      : quizIndex + 1 < qs.length
-                        ? '下一题 ▶'
-                        : '回到岛屿地图 🏝️'}
-              </button>
-            )}
           </div>
         </div>
       </div>
+      )}
+      {/* 数学侧结果弹框（§2.1–§2.4）：岛题/练功房/阶梯/错题重练共用。
+          训练模式答错框多一个“再做一次”（§3-3）；测验/复查不加。 */}
+      {mathDialogOpen && (
+        <ResultDialog
+          title={picked === q.answer ? '✅ 对了！' : '❌ 答错了'}
+          primaryLabel={
+            isPracticeQuiz
+              ? isLastPractice
+                ? '完成本组 ▶'
+                : '下一题 ▶'
+              : isLadderQuiz
+                ? isLastLadder
+                  ? '看结果 ▶'
+                  : '下一题 ▶'
+                : isWrongReview
+                  ? isLastWrong
+                    ? '看结果 ▶'
+                    : '下一题 ▶'
+                  : quizIndex + 1 < qs.length
+                    ? '下一题 ▶'
+                    : '回到岛屿地图 🏝️'
+          }
+          onPrimary={() => goNextQuiz()}
+          secondaryLabel={isPracticeQuiz ? '回练功房' : isLadderQuiz ? '回升级之路' : '回岛屿地图'}
+          onSecondary={() => {
+            stopCurrentSpeech()
+            setView(isPracticeQuiz ? { name: 'practice' } : { name: 'home' })
+          }}
+          retryLabel={
+            view.name === 'ladder-quiz' && view.mode === 'train' && picked !== null && picked !== q.answer
+              ? '再做一次'
+              : undefined
+          }
+          onRetry={retryLadderTrain}
+          onListen={listenMathFeedback}
+        >
+          {picked === q.answer ? (
+            <div className="feedback correct-box pop">
+              <div className="praise">{praise}</div>
+              <div className="explain">{q.explain}</div>
+              {bondDiagram && (
+                <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />
+              )}
+              {!isPracticeQuiz && !isLadderQuiz && <div className="stars-earned">⭐ 加 1 颗星星</div>}
+              {/* 错题重练答对小字（设计 §2.4）：只显示、不朗读；预览下记录本来就不更新，故不显示。 */}
+              {isWrongReview && !preview && <div className="result-dialog-note">记录已更新</div>}
+            </div>
+          ) : (
+            <div className="feedback wrong-box">
+              <div>❌ 答错了，正确答案是 {q.options[q.answer]}</div>
+              <div className="explain">{stripWrongPrefix(q.explain)}</div>
+              {bondDiagram && (
+                <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />
+              )}
+              {/* 新增小字只显示、不朗读（§4：全量预生成已封版，新文本无预生成音频）。 */}
+              {isPracticeQuiz && <div className="result-dialog-note">这道题会回到组末再练一次</div>}
+              {view.name === 'quiz' && <div className="result-dialog-note">这道题进了错题本，做完可以去重练</div>}
+            </div>
+          )}
+        </ResultDialog>
       )}
     </div>
   )

@@ -425,7 +425,12 @@ async function main() {
         return `${q.id} 答错，导航为 0，讲解无前缀`
       })
       await check('⑥b 打印页不显示顶部导航，首页打印入口仍可进', async () => {
-        await page.locator('button.back', { hasText: '岛屿地图' }).click()
+        // ⑥a 答错后弹框开着：框内“回岛屿地图”直接回首页（题下返回被遮罩盖住）
+        if ((await page.locator('[data-testid="result-dialog"]').count()) > 0) {
+          await page.locator('[data-testid="result-dialog-back"]').click()
+        } else {
+          await page.locator('button.back', { hasText: '岛屿地图' }).click()
+        }
         await page.waitForSelector('.hero', { timeout: 5000 })
         await page.locator('.parent-link', { hasText: '打印练习卷' }).click()
         await page.waitForSelector('.print-toolbar', { timeout: 5000 })

@@ -495,7 +495,8 @@ async function main() {
     return cur
   }
   async function nextQuestion(page) {
-    await page.locator('.quiz-side .primary', { hasText: '下一题' }).click()
+    // “下一题”已搬进结果弹框（2026-12-10），不在 .quiz-side 里
+    await page.locator('[data-testid="result-dialog-next"]').click()
     await page.waitForSelector('.quiz-title', { timeout: 5000 })
     await sleep(150)
   }

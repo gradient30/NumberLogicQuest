@@ -511,8 +511,9 @@ async function main() {
       await sleep(200)
       const island = await getStore(page, ISLAND_KEY)
       assert(!island || Object.keys(island.answered ?? {}).length === 0, '预览答题不应写岛屿进度')
-      // 关掉预览 → 锁恢复
-      await page.locator('button.back').click()
+      // 关掉预览 → 锁恢复：弹框开着时先点框内“回岛屿地图”（题下返回按钮被遮罩盖住）。
+      await page.locator('[data-testid="result-dialog-back"]').click()
+      await sleep(200)
       await gotoHome(page, base)
       await page.locator('[data-testid="nav-settings"]').click()
       await page.waitForFunction(() => document.querySelector('h1')?.textContent.includes('设置'), null, { timeout: 5000 })
@@ -785,6 +786,44 @@ async function main() {
         if (k === PREVIEW_KEY) continue
         assert(after[k] === before[k], `预览操作后 ${k} 不应变化`)
       }
+      assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
+    } finally { await ctx.close() }
+  })
+
+  // ⑫ 结果弹框（2026-12-10）：训练答错框有“再做一次”，点后同一题重做且不影响成绩；
+  // 测验答错框无重来按钮；答错题圆点标 wrong 第三态
+  await check('结果弹框：训练答错“再做一次”同一题重做、测验答错无重来、圆点 wrong', async () => {
+    const { ctx, page } = await newPage()
+    try {
+      await gotoHome(page, base)
+      await page.locator('[data-testid="ladder-node"][data-level="L1"]').click()
+      await page.waitForSelector('.quiz-title', { timeout: 5000 })
+      let q = await currentQuestion(page)
+      // 训练第 1 题答错 → 弹框有“再做一次”
+      await clickOptionText(page, q.options[(q.answer + 1) % q.options.length])
+      await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+      assert((await page.locator('[data-testid="result-dialog-retry"]').count()) === 1, '训练答错框应有“再做一次”')
+      const title = (await page.locator('[data-testid="result-dialog-title"]').innerText()).trim()
+      assert(title.includes('答错'), `训练答错框标题应含“答错”，实际：${title}`)
+      const storyBefore = (await page.locator('.quiz-story').innerText()).trim()
+      await page.locator('[data-testid="result-dialog-retry"]').click()
+      await sleep(300)
+      assert((await page.locator('[data-testid="result-dialog"]').count()) === 0, '点“再做一次”后框应关闭')
+      assert((await page.locator('.quiz-story').innerText()).trim() === storyBefore, '再做一次应为同一题')
+      // 同一题答对 → 弹框无“再做一次”
+      await clickOptionText(page, q.options[q.answer])
+      await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+      assert((await page.locator('[data-testid="result-dialog-retry"]').count()) === 0, '训练答对框不应有“再做一次”')
+      await page.locator('[data-testid="result-dialog-next"]').click()
+      await sleep(300)
+      // 再答错一题 → 圆点第三态 wrong
+      q = await currentQuestion(page)
+      await clickOptionText(page, q.options[(q.answer + 1) % q.options.length])
+      await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+      await page.locator('[data-testid="result-dialog-next"]').click()
+      await sleep(300)
+      const dotCls = await page.locator('.quiz-dots .quiz-dot').nth(1).evaluate((el) => el.className)
+      assert(dotCls.includes('wrong'), `阶梯答错题圆点应为 wrong，实际：${dotCls}`)
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
     } finally { await ctx.close() }
   })

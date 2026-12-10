@@ -776,6 +776,8 @@ async function main() {
         const before = await spokenCount(page)
         await clickOptionText(page, q1.options.find((o, i) => i !== q1.answer))
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
+        // 反馈区已搬进结果弹框（2026-12-10）：wrong-box 在框内，题下无残留
+        assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '答错反馈应在结果弹框里')
         const tree = await page.$eval('.wrong-box [data-testid="bond-diagram"]', (el) => {
           const svg = el.querySelector('svg.bond-tree-svg')
           return {
@@ -819,6 +821,7 @@ async function main() {
         let before = await spokenCount(page)
         await clickOptionText(page, q1.options.find((o, i) => i !== q1.answer))
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
+        assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '答错反馈应在结果弹框里')
         let dq = await page.$eval('.wrong-box [data-testid="bond-diagram"]', (el) => el.getAttribute('data-question'))
         assert(dq === q1.id, `答错反馈图题号应为 ${q1.id}，实际 ${dq}`)
         let spoken = await waitSpoken(page, before, 4)
@@ -882,6 +885,7 @@ async function main() {
         assert(!q1.id.startsWith('PR-'), `岛屿首题不应为练功房题：${q1.id}`)
         await clickOptionText(page, q1.options.find((o, i) => i !== q1.answer))
         await page.waitForSelector('.wrong-box', { timeout: 5000 })
+        assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '岛屿答错反馈应在结果弹框里')
         assert((await page.locator('.wrong-box [data-testid="bond-diagram"]').count()) === 0, '岛屿答错反馈出现了分解图')
         await page.locator('button.primary', { hasText: '下一题' }).click()
         await sleep(200)
@@ -932,7 +936,12 @@ async function main() {
         }
         async function answerGroupFirst(page, groupName, correctCount, targetId) {
           // 从练功房首页进组，先答对 correctCount 道，再答目标题；返回目标题反馈的树
-          await page.locator('.back').first().click()
+          // 上一题的弹框开着：先点框内“回练功房”关框（题下返回被遮罩盖住）
+          if ((await page.locator('[data-testid="result-dialog"]').count()) > 0) {
+            await page.locator('[data-testid="result-dialog-back"]').click()
+          } else {
+            await page.locator('.back').first().click()
+          }
           await page.waitForFunction(() => document.querySelector('h1')?.textContent.includes('练功房'), { timeout: 5000 })
           await page.locator('.module-card', { hasText: groupName }).first().click()
           await page.waitForSelector('.quiz-title', { timeout: 5000 })
@@ -1017,6 +1026,7 @@ async function main() {
         assert(q.id.startsWith('LD'), `L2A 测验首题应为补题，实际 ${q.id}`)
         await clickOptionText(page, q.options[q.answer])
         await page.waitForSelector('.correct-box', { timeout: 5000 })
+        assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '补题反馈应在结果弹框里')
         const t = await page.$eval('.correct-box [data-testid="bond-diagram"]', (el) => {
           const svg = el.querySelector('svg.bond-tree-svg')
           return {

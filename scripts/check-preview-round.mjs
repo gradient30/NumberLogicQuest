@@ -245,8 +245,14 @@ async function main() {
       await clickOptionText(page, q.options[q.answer])
       await sleep(200)
       assert((await doneDotCount(page)) === 0, '预览答对后应 0 个绿圆点')
-      // 做题页没有顶部导航，用左上角返回键回练功房主页看组卡片
-      await page.locator('button.back').click()
+      assert((await page.locator('[data-testid="result-dialog"]').count()) === 1, '预览答对后结果弹框应出现（框本身不写进度）')
+      // 做题页没有顶部导航，用左上角返回键回练功房主页看组卡片；
+      // 答对后弹框开着，先点框内“回练功房”关框（题下返回被遮罩盖住）
+      if ((await page.locator('[data-testid="result-dialog"]').count()) > 0) {
+        await page.locator('[data-testid="result-dialog-back"]').click()
+      } else {
+        await page.locator('button.back').click()
+      }
       await page.waitForFunction(() => document.querySelector('h1')?.textContent.includes('练功房'), null, { timeout: 5000 })
       const card = await page.locator('.module-card', { hasText: '第 1 组' }).innerText()
       assert(card.includes('答对 0/12 题'), `组卡片应仍为“答对 0/12 题”，实际：${card}`)
@@ -354,8 +360,13 @@ async function main() {
       await clickOptionText(page, q1.options[q1.answer])
       await sleep(200)
       assert((await doneDotCount(page)) === 0, '预览内应 0 个绿圆点')
-      // 做题页没有顶部导航：先点返回键回练功房主页，再进设置关预览
-      await page.locator('button.back').click()
+      // 做题页没有顶部导航：先点返回键回练功房主页，再进设置关预览；
+      // 答对后弹框开着，先点框内“回练功房”关框（题下返回被遮罩盖住）
+      if ((await page.locator('[data-testid="result-dialog"]').count()) > 0) {
+        await page.locator('[data-testid="result-dialog-back"]').click()
+      } else {
+        await page.locator('button.back').click()
+      }
       await page.waitForFunction(() => document.querySelector('h1')?.textContent.includes('练功房'), null, { timeout: 5000 })
       await turnPreviewOff(page)
       await openPracticeGroup(page, 1)

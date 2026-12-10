@@ -668,6 +668,40 @@ async function main() {
     } finally { await ctx.close() }
   })
 
+  // ⑨ 结果弹框（2026-12-10）：答对弹框、答错不弹框；圆点答错标 wrong、答对变 on
+  await check('结果弹框：答对弹框、答错不弹框、圆点 wrong/on', async () => {
+    const { ctx, page } = await newPage({ [LADDER_KEY]: milestoneSeed('M-MS1') })
+    try {
+      await gotoHome(page, base)
+      await page.locator('[data-testid="magic-entry-go"][data-magic="magic1"]').click()
+      await page.waitForSelector('[data-testid="magic-intro"]', { timeout: 5000 })
+      await page.locator('[data-testid="magic-start"]').click()
+      await page.waitForSelector('[data-testid="magic-quiz"]', { timeout: 5000 })
+      const q = await currentQuestion(page)
+      // 答错：不弹框，inline 提示在；第 1 个圆点标 wrong
+      await clickOptionText(page, q.options[(q.answer + 1) % q.options.length])
+      await sleep(400)
+      assert((await page.locator('[data-testid="result-dialog"]').count()) === 0, '魔法答错不应弹框')
+      assert((await page.locator('[data-testid="magic-hint"]').count()) === 1, '魔法答错应显示 inline 提示')
+      let dotCls = await page.locator('.magic-dot').nth(0).evaluate((el) => el.className)
+      assert(dotCls.includes('wrong'), `魔法答错题圆点应为 wrong，实际：${dotCls}`)
+      // 答对：弹框，标题/讲解/下一题/回首页
+      await clickOptionText(page, q.options[q.answer])
+      await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000 })
+      const title = (await page.locator('[data-testid="result-dialog-title"]').innerText()).trim()
+      assert(title.includes('对了'), `魔法答对框标题应含“对了”，实际：${title}`)
+      const body = await page.locator('[data-testid="result-dialog-body"]').innerText()
+      assert(body.includes(q.explain), '魔法答对框应含讲解全文')
+      const nextText = (await page.locator('[data-testid="result-dialog-next"]').innerText()).trim()
+      assert(nextText.includes('下一题'), `魔法答对框主按钮应为下一题，实际：${nextText}`)
+      assert((await page.locator('[data-testid="result-dialog-back"]').count()) === 1, '魔法答对框应有“回首页”次按钮')
+      dotCls = await page.locator('.magic-dot').nth(0).evaluate((el) => el.className)
+      assert(dotCls.includes('on') && !dotCls.includes('wrong'), `魔法答对后圆点应为 on，实际：${dotCls}`)
+      assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
+      return '魔法 MS1 答错圆点 wrong、答对弹框'
+    } finally { await ctx.close() }
+  })
+
   await browser.close()
   server.close()
   const failed = results.filter((r) => !r.ok)
