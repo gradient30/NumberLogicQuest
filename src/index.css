@@ -120,6 +120,13 @@ button:disabled { opacity: 0.55; cursor: default; }
   background: #fff3bf; border-color: #ffd43b; color: #e67700;
   animation: speak-pulse 1.2s ease-in-out infinite;
 }
+/* ---- “听一听 + 再读选项”同一行：并排居中，放不下自动换行（不溢出、不压缩原按钮） ---- */
+.speak-row {
+  display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;
+}
+.speak-row .speak-btn {
+  margin: 6px 0 4px; white-space: nowrap;
+}
 @keyframes speak-pulse {
   0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(245, 159, 0, 0.4); }
   50% { transform: scale(1.05); box-shadow: 0 0 0 12px rgba(245, 159, 0, 0); }
@@ -613,6 +620,7 @@ button:focus-visible {
   padding: 8px 16px; font-weight: 800; font-size: 18px; line-height: 1.4; margin: 6px 0 12px;
 }
 .magic-card .speak-btn { display: inline-flex; margin: 6px auto 12px; }
+.magic-card .speak-row .speak-btn { margin: 6px 0 12px; }
 .magic-progress { font-size: 19px; color: var(--muted); font-weight: 700; margin: 6px 0 0; }
 .magic-dots { display: flex; gap: 8px; justify-content: center; margin: 14px 0 4px; }
 .magic-dot { width: 15px; height: 15px; border-radius: 50%; background: #e8ddf5; border: 2px solid #c9a7eb; }

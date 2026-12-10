@@ -1020,6 +1020,65 @@ async function main() {
     } finally { await ctx.close() }
   })
 
+  // ⑨ “再读选项”按钮 + 模块 intro“听一听”按钮（设计 §3、§8.1 第 4 项）
+  await check('再读选项读显示顺序的裸选项、race 无此按钮、模块 intro 可读', async () => {
+    const { ctx, page } = await newPage()
+    try {
+      await gotoHome(page, base)
+      await gotoHabits(page)
+      // 模块 intro：5 张卡片各 1 个按钮，逐个点读 intro 文本
+      const introBtns = await page.locator('[data-testid="habit-module-intro-speak"]').count()
+      assert(introBtns === 5, `模块 intro 按钮应为 5 个，实际 ${introBtns}`)
+      for (const m of HABIT_MODULES) {
+        const before = await spokenCount(page)
+        await page.locator(`[data-testid="habit-module-intro-speak"][data-module="${m.id}"]`).click()
+        await waitSpokenIncludes(page, m.intro)
+        const got = (await spokenTexts(page)).slice(before)
+        assert(got.includes(m.intro), `模块 ${m.id} intro 应读出，实际新增：${JSON.stringify(got)}`)
+        await sleep(100)
+      }
+      // choice：H1-03 按显示顺序读裸选项
+      await openHabitItem(page, 'H1-03')
+      const cLabels = (await page.locator('[data-testid="habit-option"] .habit-option-label').allInnerTexts()).map((t) => t.trim())
+      assert(cLabels.length === 3, `H1-03 应显示 3 个选项，实际 ${JSON.stringify(cLabels)}`)
+      const cWant = cLabels.map((t) => stripEmojiText(t))
+      assert(cWant.every((t) => t !== ''), `H1-03 裸选项不应有空段：${JSON.stringify(cWant)}`)
+      let before = await spokenCount(page)
+      await page.locator('[data-testid="read-options"]').click()
+      await waitSpokenCount(page, before + cWant.length)
+      let got = (await spokenTexts(page)).slice(before)
+      assert(JSON.stringify(got) === JSON.stringify(cWant), `H1-03 再读选项应为 ${JSON.stringify(cWant)}，实际 ${JSON.stringify(got)}`)
+      // match：H1-01 左列上→下、再右列上→下，共 6 段（右列去 emoji 前缀）
+      await openHabitItem(page, 'H1-01')
+      const lLabels = (await page.locator('[data-testid="habit-match-col-left"] .habit-option-label').allInnerTexts()).map((t) => t.trim())
+      const rLabels = (await page.locator('[data-testid="habit-match-col-right"] .habit-option-label').allInnerTexts()).map((t) => t.trim())
+      assert(lLabels.length === 3 && rLabels.length === 3, `H1-01 左右列应各 3 张卡，实际左 ${JSON.stringify(lLabels)} 右 ${JSON.stringify(rLabels)}`)
+      const mWant = [...lLabels, ...rLabels].map((t) => stripEmojiText(t))
+      assert(mWant.every((t) => t !== ''), `H1-01 裸选项不应有空段：${JSON.stringify(mWant)}`)
+      before = await spokenCount(page)
+      await page.locator('[data-testid="read-options"]').click()
+      await waitSpokenCount(page, before + 6)
+      got = (await spokenTexts(page)).slice(before)
+      assert(JSON.stringify(got) === JSON.stringify(mWant), `H1-01 再读选项应为 ${JSON.stringify(mWant)}，实际 ${JSON.stringify(got)}`)
+      // sort：H3-06 按排序区从上到下读
+      await openHabitItem(page, 'H3-06')
+      const sLabels = (await page.locator('[data-testid="habit-sort-card"] .habit-option-label').allInnerTexts()).map((t) => t.trim())
+      const sWant = sLabels.map((t) => stripEmojiText(t))
+      assert(sWant.length > 0 && sWant.every((t) => t !== ''), `H3-06 裸选项不符：${JSON.stringify(sWant)}`)
+      before = await spokenCount(page)
+      await page.locator('[data-testid="read-options"]').click()
+      await waitSpokenCount(page, before + sWant.length)
+      got = (await spokenTexts(page)).slice(before)
+      assert(JSON.stringify(got) === JSON.stringify(sWant), `H3-06 再读选项应为 ${JSON.stringify(sWant)}，实际 ${JSON.stringify(got)}`)
+      // race：H1-10 不设“再读选项”按钮，但仍有“听一听”
+      await openHabitItem(page, 'H1-10')
+      assert((await page.locator('[data-testid="read-options"]').count()) === 0, '吃饭小比赛不应有“再读选项”按钮')
+      assert((await page.locator('[data-testid="habit-speak"]').count()) === 1, '吃饭小比赛仍应有“听一听”按钮')
+      assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
+      return 'intro 5/5 可读；choice/match/sort 再读选项按显示顺序；race 无按钮'
+    } finally { await ctx.close() }
+  })
+
   await browser.close()
   server.close()
   const failed = results.filter((r) => !r.ok)

@@ -25,6 +25,7 @@ const DIST = path.join(ROOT, 'dist')
 const DATA_DIR = path.join(ROOT, 'src', 'data')
 
 const PRACTICE_KEY = 'number-logic-quest-practice-v1'
+const ISLAND_PROGRESS_KEY = 'number-logic-quest-progress-v1'
 const PRACTICE_ALL_DONE = { answered: {}, groups: { 1: { done: true, correct: 12 }, 2: { done: true, correct: 12 }, 3: { done: true, correct: 12 }, 4: { done: true, correct: 12 }, 5: { done: true, correct: 12 } }, lastPlayedAt: null }
 
 const MOCK_VOICES = [
@@ -226,6 +227,38 @@ async function clickOption(page, text) {
   await page.locator('.option', { hasText: text }).first().click()
   await sleep(150)
 }
+// “再读选项”期望段表：按屏幕显示顺序（.option-art-label），去 emoji 后非空读原样，
+// 纯 emoji 读位置序号（与 App.tsx readOptionSegments 同口径）。
+const ORDINALS = ['第一个', '第二个', '第三个', '第四个', '第五个', '第六个']
+const expectedReadOptionSegments = (labels) =>
+  labels.map((t, i) => {
+    const s = stripEmoji(t)
+    return s !== '' ? s : (ORDINALS[i] ?? `第${i + 1}个`)
+  })
+async function displayedOptionLabels(page) {
+  return (await page.locator('.quiz-card .options .option .option-art-label').allInnerTexts()).map((t) => t.trim())
+}
+async function waitForFetch(log, urlPart, timeout = 5000) {
+  const start = Date.now()
+  while (Date.now() - start < timeout) {
+    if (log.some((u) => u.includes(urlPart))) return
+    await sleep(50)
+  }
+  throw new Error(`超时未请求 ${urlPart}：${JSON.stringify(log)}`)
+}
+async function spokenTail(page, n) {
+  return page.evaluate((n) => window.__spoken.slice(-n).map((u) => u.text), n)
+}
+// 岛屿进度播种：M01/M02 全部答对（解锁 M03 用）。
+function islandProgressSeed(modules) {
+  const answered = {}
+  for (const q of QUESTIONS_FULL) {
+    const m = Number(q.id.slice(1, 3))
+    if (!modules.includes(m)) continue
+    answered[q.id] = { questionId: q.id, module: m, correct: true, answeredAt: new Date().toISOString() }
+  }
+  return { answered, stars: {}, lastPlayedAt: null }
+}
 const audioBody = (type) => ({ status: 200, contentType: type, body: 'fake-audio-bytes' })
 
 // ---------- 主流程 ----------
@@ -309,7 +342,7 @@ async function main() {
   const browser = await firefox.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) })
   console.log(`Firefox: ${exe ?? '(playwright 默认)'}`)
 
-  async function newPage({ presetCloud, presetPractice, extraInit } = {}) {
+  async function newPage({ presetCloud, presetPractice, presetProgress, extraInit } = {}) {
     const ctx = await browser.newContext()
     const page = await ctx.newPage()
     const routes = new Map()
@@ -317,6 +350,11 @@ async function main() {
     if (presetPractice !== undefined) {
       await page.addInitScript(
         `window.localStorage.setItem(${JSON.stringify(PRACTICE_KEY)}, ${JSON.stringify(JSON.stringify(presetPractice))});`,
+      )
+    }
+    if (presetProgress !== undefined) {
+      await page.addInitScript(
+        `window.localStorage.setItem(${JSON.stringify(ISLAND_PROGRESS_KEY)}, ${JSON.stringify(JSON.stringify(presetProgress))});`,
       )
     }
     if (presetCloud !== undefined) {
@@ -331,6 +369,8 @@ async function main() {
       fetchLog.push(u)
       const hit = routes.get(new URL(u).pathname)
       if (!hit) return route.fulfill({ status: 404, body: 'not found' })
+      // delayMs：模拟慢缓存，供“播报中再点停止”用（停掉后不再请求后续段）。
+      if (hit.delayMs) await sleep(hit.delayMs)
       return route.fulfill({ status: hit.status, contentType: hit.contentType, body: hit.body })
     })
     page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
@@ -394,7 +434,7 @@ async function main() {
         ])
         routes.set(yUrl, audioBody('audio/mpeg'))
         const before = await audioPlayedCount(page)
-        await page.locator('.speak-btn').click()
+        await page.locator('[data-testid="speak-question"]').click()
         await waitAudioPlayed(page, before + 1)
         assert(
           JSON.stringify(await audioPaths(fetchLog)) ===
@@ -423,7 +463,7 @@ async function main() {
         routes.set(xUrl, { status: 200, contentType: 'text/html', body: '<html>假音频</html>' })
         routes.set(yUrl, audioBody('audio/mpeg'))
         const before = await audioPlayedCount(page)
-        await page.locator('.speak-btn').click()
+        await page.locator('[data-testid="speak-question"]').click()
         await waitAudioPlayed(page, before + 1)
         assert(
           JSON.stringify(await audioPaths(fetchLog)) === JSON.stringify([xUrl, yUrl]),
@@ -451,7 +491,7 @@ async function main() {
         const mWavUrls = await cacheUrlsFor(CLOUD_VOICES[2], text)
         const want = [...urls.slice(0, 2), mWavUrls[0], mWavUrls[1]]
         const before = await spokenCount(page)
-        await page.locator('.speak-btn').click()
+        await page.locator('[data-testid="speak-question"]').click()
         const u = await lastSpoken(page, before)
         assert(u.text === text, `系统语音文本不符：${JSON.stringify(u.text)}`)
         assert(u.voice === DEFAULT_VOICE, `系统语音不符：${u.voice}`)
@@ -514,7 +554,7 @@ async function main() {
         await openFirstQuiz(page)
         const q = await quizQuestion(page)
         const before = await spokenCount(page)
-        await page.locator('.speak-btn').click()
+        await page.locator('[data-testid="speak-question"]').click()
         const u = await lastSpoken(page, before)
         assert(u.text === `${q.story} ${q.question}`, '系统语音文本不符')
         assert((await audioPaths(fetchLog)).length === 0, `跟随系统默认时不应请求 /audio/：${JSON.stringify(await audioPaths(fetchLog))}`)
@@ -648,7 +688,7 @@ async function main() {
         // 题目朗读（全缓存缺失 → 系统语音）
         let q = await quizQuestion(page)
         let before = await spokenCount(page)
-        await page.locator('.speak-btn').click()
+        await page.locator('[data-testid="speak-question"]').click()
         let u = await lastSpoken(page, before)
         assert(u.text === `${q.story} ${q.question}`, `练功房题目朗读文本不符：${u.text}`)
         // 第 1 题答错：四段系统语音（选择了 → 再想一想 → 答错前缀 → 原始讲解）
@@ -710,13 +750,204 @@ async function main() {
           await openFirstQuiz(page)
           const q = await quizQuestion(page)
           const before = await spokenCount(page)
-          await page.locator('.speak-btn').click()
+          await page.locator('[data-testid="speak-question"]').click()
           const u = await lastSpoken(page, before)
           assert(u.text === `${q.story} ${q.question}`, `系统语音文本不符：${u.text}`)
           assert((await audioPaths(fetchLog)).length === 0, `subtle 不可用时不应请求 /audio/：${JSON.stringify(await audioPaths(fetchLog))}`)
           return 'crypto 被覆盖后题目直读系统语音，零 /audio/ 请求'
         })
       }
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑫ “再读选项”按钮（设计 §3）：按显示顺序读全部选项、纯 emoji 读序号、播报中可停
+  {
+    const { ctx, page } = await newPage()
+    try {
+      await check('⑫a 再读选项：按显示顺序读全部选项（系统语音兜底路径）', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const labels = await displayedOptionLabels(page)
+        assert(labels.length === q.options.length, `显示选项 ${labels.length} 个，期望 ${q.options.length} 个`)
+        const want = expectedReadOptionSegments(labels)
+        const before = await spokenCount(page)
+        await page.locator('[data-testid="read-options"]').click()
+        await page.waitForFunction((n) => window.__spoken.length >= n, before + want.length, { timeout: 5000 })
+        const got = await spokenTail(page, want.length)
+        assert(JSON.stringify(got) === JSON.stringify(want), `再读选项段表不符：${JSON.stringify(got)}，期望 ${JSON.stringify(want)}`)
+        await sleep(100)
+        const btnText = await page.locator('[data-testid="read-options"]').innerText()
+        assert(btnText.trim() === '🔊 再读选项', `播完后按钮应恢复“🔊 再读选项”，实际 ${btnText}`)
+        return `${q.id} 读完 ${want.length} 个选项：${want.join(' / ')}`
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+  {
+    const { ctx, page } = await newPage({
+      presetPractice: PRACTICE_ALL_DONE,
+      presetProgress: islandProgressSeed([1, 2]),
+    })
+    try {
+      await check('⑫b 再读选项：纯 emoji 选项读位置序号（M03-Q02，全 emoji 选项）', async () => {
+        await gotoHome(page, base)
+        await page.locator('[data-testid="island-card"][data-module="3"]').click()
+        await page.waitForSelector('.quiz-title', { timeout: 5000 })
+        await sleep(100)
+        await page.keyboard.press('ArrowRight')
+        await sleep(200)
+        const q = await quizQuestion(page)
+        assert(q.id === 'M03-Q02', `应定位到 M03-Q02，实际 ${q.id}`)
+        const labels = await displayedOptionLabels(page)
+        assert(labels.length === 4 && labels.every((t) => stripEmoji(t) === ''), `M03-Q02 应为 4 个纯 emoji 选项，实际 ${JSON.stringify(labels)}`)
+        const want = ['第一个', '第二个', '第三个', '第四个']
+        assert(JSON.stringify(expectedReadOptionSegments(labels)) === JSON.stringify(want), '期望段表应为四个序号')
+        const before = await spokenCount(page)
+        await page.locator('[data-testid="read-options"]').click()
+        await page.waitForFunction((n) => window.__spoken.length >= n, before + 4, { timeout: 5000 })
+        const got = await spokenTail(page, 4)
+        assert(JSON.stringify(got) === JSON.stringify(want), `纯 emoji 应读序号：${JSON.stringify(got)}，期望 ${JSON.stringify(want)}`)
+        return 'M03-Q02 四个纯 emoji 选项读出 第一个/第二个/第三个/第四个'
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('⑫c 再读选项：播报中再点即停（慢缓存取流中途停止，不续播、不落系统语音）', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const labels = await displayedOptionLabels(page)
+        const want = expectedReadOptionSegments(labels)
+        const firstUrl = await cacheUrlFor(CLOUD_VOICES[0], want[0])
+        routes.set(firstUrl, { ...audioBody('audio/mpeg'), delayMs: 3000 })
+        const beforeAudio = await audioPlayedCount(page)
+        const beforeSpoken = await spokenCount(page)
+        await page.locator('[data-testid="read-options"]').click()
+        await waitForFetch(fetchLog, firstUrl)
+        // 播报中的按钮带无限脉冲动画（.speaking），Playwright 稳定性检查会等很久，
+        // 用 force 点按才是“孩子点停”的真实时序。
+        await page.locator('[data-testid="read-options"]').click({ force: true })
+        await sleep(600)
+        assert((await audioPlayedCount(page)) === beforeAudio, '停掉后不应播出任何音频')
+        assert((await spokenCount(page)) === beforeSpoken, '停掉后不应落到系统语音续播')
+        assert(
+          (await audioPaths(fetchLog)).length === 1,
+          `停掉后不应再请求后续段，实际请求：${JSON.stringify(await audioPaths(fetchLog))}`,
+        )
+        const btnText = await page.locator('[data-testid="read-options"]').innerText()
+        assert(btnText.trim() === '🔊 再读选项', `停掉后按钮应恢复“🔊 再读选项”，实际 ${btnText}`)
+        return '取流中途点停：仅请求第 1 段、无音频、无系统语音续播'
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+
+  // ⑫d “再读选项”交叉切换（设计 §3.2：点另一个按钮 = 停当前、起新的，不并行）
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('⑫d1 选项播报中点“听一听”：停选项、改读题干', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const labels = await displayedOptionLabels(page)
+        const want = expectedReadOptionSegments(labels)
+        const firstUrl = await cacheUrlFor(CLOUD_VOICES[0], want[0])
+        routes.set(firstUrl, { ...audioBody('audio/mpeg'), delayMs: 3000 })
+        const before = await spokenCount(page)
+        await page.locator('[data-testid="read-options"]').click()
+        await waitForFetch(fetchLog, firstUrl)
+        // 播报中的按钮带无限脉冲动画（.speaking），用 force 点按才是真实时序。
+        await page.locator('[data-testid="speak-question"]').click({ force: true })
+        await page.waitForFunction((n) => window.__spoken.length >= n, before + 1, { timeout: 5000 })
+        const got = await spokenTail(page, 1)
+        assert(
+          got[0] === `${q.story} ${q.question}`,
+          `切换后应读题干，实际 ${JSON.stringify(got)}`,
+        )
+        // 题干一段走兜底链会产生多个 /audio/ 请求（各声音 mp3/wav），只断言：
+        // 首选项 URL 只出现一次，且第 2 个及之后的选项段一个都没被请求。
+        const paths = await audioPaths(fetchLog)
+        assert(
+          paths.filter((p) => p === firstUrl).length === 1,
+          `首选项 URL 只应请求一次，实际请求：${JSON.stringify(paths)}`,
+        )
+        const laterUrls = await Promise.all(want.slice(1).map((t) => cacheUrlFor(CLOUD_VOICES[0], t)))
+        assert(
+          laterUrls.every((u) => !paths.includes(u)),
+          `切换后不应再请求后续选项段，实际请求：${JSON.stringify(paths)}`,
+        )
+        return '选项取流中途点“听一听”：停选项、读出题干'
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('⑫d2 题干播报中点“再读选项”：停题干、改读选项', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const labels = await displayedOptionLabels(page)
+        const want = expectedReadOptionSegments(labels)
+        const qUrl = await cacheUrlFor(CLOUD_VOICES[0], `${q.story} ${q.question}`)
+        routes.set(qUrl, { ...audioBody('audio/mpeg'), delayMs: 3000 })
+        const before = await spokenCount(page)
+        await page.locator('[data-testid="speak-question"]').click()
+        await waitForFetch(fetchLog, qUrl)
+        await page.locator('[data-testid="read-options"]').click({ force: true })
+        await page.waitForFunction((n) => window.__spoken.length >= n, before + want.length, { timeout: 5000 })
+        const got = await spokenTail(page, want.length)
+        assert(JSON.stringify(got) === JSON.stringify(want), `切换后应读选项，实际 ${JSON.stringify(got)}，期望 ${JSON.stringify(want)}`)
+        const paths = await audioPaths(fetchLog)
+        assert(
+          paths.filter((p) => p === qUrl).length === 1,
+          `题干只应请求一次，实际请求：${JSON.stringify(paths)}`,
+        )
+        return '题干取流中途点“再读选项”：停题干、读出全部选项'
+      })
+    } finally {
+      await ctx.close()
+    }
+  }
+  {
+    const { ctx, page, routes, fetchLog } = await newPage({ presetCloud: 'xiaoxiao' })
+    try {
+      await check('⑫d3 反馈播报中点“再读选项”：停反馈、改读选项', async () => {
+        await gotoHome(page, base)
+        await openFirstQuiz(page)
+        const q = await quizQuestion(page)
+        const labels = await displayedOptionLabels(page)
+        const want = expectedReadOptionSegments(labels)
+        const wrongLabel = labels.find((t) => t !== q.options[q.answer] && stripEmoji(t) !== '')
+        assert(wrongLabel !== undefined, `应有带文本的错误选项，实际 ${JSON.stringify(labels)}`)
+        const firstSeg = `选择了${stripEmoji(wrongLabel)}`
+        const firstUrl = await cacheUrlFor(CLOUD_VOICES[0], firstSeg)
+        routes.set(firstUrl, { ...audioBody('audio/mpeg'), delayMs: 3000 })
+        const before = await spokenCount(page)
+        await clickOption(page, wrongLabel)
+        await waitForFetch(fetchLog, firstUrl)
+        await page.locator('[data-testid="read-options"]').click({ force: true })
+        await page.waitForFunction((n) => window.__spoken.length >= n, before + want.length, { timeout: 5000 })
+        const got = await spokenTail(page, want.length)
+        assert(JSON.stringify(got) === JSON.stringify(want), `切换后应读选项，实际 ${JSON.stringify(got)}，期望 ${JSON.stringify(want)}`)
+        const paths = await audioPaths(fetchLog)
+        assert(
+          paths.filter((p) => p === firstUrl).length === 1,
+          `反馈首段只应请求一次，实际请求：${JSON.stringify(paths)}`,
+        )
+        return '反馈取流中途点“再读选项”：停反馈、读出全部选项'
+      })
     } finally {
       await ctx.close()
     }

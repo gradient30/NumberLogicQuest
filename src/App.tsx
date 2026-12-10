@@ -152,6 +152,19 @@ function stripEmoji(s: string): string {
     .trim()
 }
 
+// “再读选项”位置序号（设计 §3.3 写死）：纯 emoji 选项去 emoji 后为空时读位置序号，
+// 第 1 个读“第一个”……第 6 个读“第六个”；不给 emoji 编中文名、不跳过。
+const READ_OPTION_ORDINALS = ['第一个', '第二个', '第三个', '第四个', '第五个', '第六个']
+
+// “再读选项”单段读法（设计 §3.3）：按显示顺序，每选项 1 段；
+// 去 emoji 后非空读原样，纯 emoji 选项读该位置的序号；数字选项读原样。
+function readOptionSegments(options: string[]): string[] {
+  return options.map((opt, i) => {
+    const t = stripEmoji(opt)
+    return t !== '' ? t : (READ_OPTION_ORDINALS[i] ?? `第${i + 1}个`)
+  })
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr]
   for (let i = a.length - 1; i > 0; i--) {
@@ -1279,7 +1292,7 @@ function VoicePicker({ supported }: { supported: boolean }) {
           onClick={() => selectCloud('system')}
         >
           <span className="voice-name">跟随系统默认</span>
-          <span className="voice-lang">只用本设备自带的中文声音</span>
+          <span className="voice-lang">系统 · 只用本设备自带的中文声音</span>
           {cloudVoice === 'system' && <span className="voice-selected-tag">✓ 已选</span>}
         </button>
         <button
@@ -1448,6 +1461,17 @@ export default function App() {
   // 朗读：浏览器不支持语音合成时不显示按钮
   const [speechSupported] = useState(() => isSpeechSupported())
   const [speaking, setSpeaking] = useState(false)
+  // 朗读来源（设计 §3.2 切换语义）：记录当前播报流是谁发起的。
+  // 同一按钮再点 = 停止（toggle）；点另一个按钮 = 停当前、起新的，不并行。
+  // 只在 speaking 为 true 时查；播完/停掉后来源失效，下一次点按走起新路径。
+  type SpeakSource = 'question' | 'options' | 'magic' | 'habit-question' | 'intro' | 'feedback' | 'auto'
+  const speakSource = useRef<SpeakSource | null>(null)
+  // 停掉当前播报：代际令牌（voice.ts generation）+ speaking 状态 + 来源复位，三者同改。
+  function stopCurrentSpeech() {
+    stopVoice()
+    setSpeaking(false)
+    speakSource.current = null
+  }
 
   // P0（家长预览禁写）：预览打开时挂载，不从云端合并、也不做迁移折算——
   // 云端合并会把云端行写进本机岛屿进度键，迁移回填会写练功房/阶梯键；
@@ -1694,6 +1718,7 @@ export default function App() {
       setMagicPraise(newPraise)
       setMagicDone((prev) => ({ ...prev, [q.id]: true }))
       if (speechSupported) {
+        speakSource.current = 'feedback'
         setSpeaking(true)
         void speakSegments([...head, stripEmoji(newPraise), q.explain], {
           onEnd: () => setSpeaking(false),
@@ -1702,6 +1727,7 @@ export default function App() {
     } else {
       setMagicWrong(true)
       if (speechSupported) {
+        speakSource.current = 'feedback'
         setSpeaking(true)
         void speakSegments([...head, MAGIC_COPY['magic-wrong'], q.hint], {
           onEnd: () => setSpeaking(false),
@@ -1843,8 +1869,9 @@ export default function App() {
     }
     return false
   }
-  function habitSpeak(texts: string[]) {
+  function habitSpeak(texts: string[], source: SpeakSource = 'feedback') {
     if (!speechSupported) return
+    speakSource.current = source
     setSpeaking(true)
     void speakSegments(texts, { onEnd: () => setSpeaking(false) })
   }
@@ -1852,15 +1879,19 @@ export default function App() {
     const item = habitCurrentItem()
     if (!item) return
     if (speaking) {
-      stopVoice()
-      setSpeaking(false)
-      return
+      // 同按钮再点 = 停；反馈播报中点按 = 停反馈、改读题干（设计 §3.2）。
+      if (speakSource.current === 'habit-question') {
+        stopCurrentSpeech()
+        return
+      }
+      stopCurrentSpeech()
     }
     const step = item.steps[item.kind === 'plate' ? habitStep : 0]
     habitSpeak(
       item.kind === 'match'
         ? [item.scenario, step.question, HABIT_COPY['habit-match-how']]
         : [item.scenario, step.question],
+      'habit-question',
     )
   }
   // choice / plate 共用：答对前进（plate 未到最后一步只进下一步），答错给提示重选，不罚。
@@ -2107,6 +2138,7 @@ export default function App() {
       // （+ 岛内/错题重练“加 1 颗星星”）；任一段全链失败则该段跳过、
       // 继续下一段，不整段静默。
       if (speechSupported) {
+        speakSource.current = 'feedback'
         setSpeaking(true)
         void speakSegments(
           [
@@ -2147,6 +2179,7 @@ export default function App() {
       // stripWrongPrefix 只是安全兜底：新版讲解不以“答对/太棒了”开头）。
       // “选择了X”段只对所选选项去 emoji，正确答案段不动（见上）。
       if (speechSupported) {
+        speakSource.current = 'feedback'
         setSpeaking(true)
         void speakSegments(
           [...head, '再想一想。', `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。`, quizQ.explain],
@@ -2172,6 +2205,7 @@ export default function App() {
       setThreeStepOrder(shuffle(next.options.map((_, i) => i)))
       setThreeStepWrong(false)
       if (speechSupported) {
+        speakSource.current = 'feedback'
         setSpeaking(true)
         void speakSegments([...head, '对了。', next.prompt], { onEnd: () => setSpeaking(false) })
       }
@@ -2180,6 +2214,7 @@ export default function App() {
       if (threeStepWrongTimer.current !== null) window.clearTimeout(threeStepWrongTimer.current)
       threeStepWrongTimer.current = window.setTimeout(() => setThreeStepWrong(false), 700)
       if (speechSupported) {
+        speakSource.current = 'feedback'
         setSpeaking(true)
         void speakSegments([...head, '再想一想。'], { onEnd: () => setSpeaking(false) })
       }
@@ -2256,10 +2291,14 @@ export default function App() {
   function toggleSpeak() {
     if (!quizQ || (view.name !== 'quiz' && view.name !== 'practice-quiz' && view.name !== 'ladder-quiz' && view.name !== 'wrong-review')) return
     if (speaking) {
-      stopVoice()
-      setSpeaking(false)
-      return
+      // 同按钮再点 = 停；“再读选项”/反馈播报中点按 = 停当前、改读题干（设计 §3.2）。
+      if (speakSource.current === 'question') {
+        stopCurrentSpeech()
+        return
+      }
+      stopCurrentSpeech()
     }
+    speakSource.current = 'question'
     setSpeaking(true)
     // 三步引导题：“听一听”读 [story, question, 当前步骤提示]；
     // 答完总数后（solved）引导已收起，仍只读 story + question。
@@ -2279,18 +2318,58 @@ export default function App() {
   function speakMagicText(text: string) {
     if (!speechSupported) return
     if (speaking) {
-      stopVoice()
-      setSpeaking(false)
-      return
+      // 同按钮再点 = 停；反馈播报中点按 = 停反馈、改读传入文本（设计 §3.2）。
+      if (speakSource.current === 'magic') {
+        stopCurrentSpeech()
+        return
+      }
+      stopCurrentSpeech()
     }
+    speakSource.current = 'magic'
     setSpeaking(true)
     void speakVoiceText(text, { onEnd: () => setSpeaking(false) })
+  }
+
+  // 习惯模块介绍语朗读：模块卡片页的 intro“听一听”按钮用；与“听一听”共享
+  // speaking 状态与代际令牌（speakSegments 开头先停当前朗读），只读不写进度。
+  function speakHabitIntro(text: string) {
+    if (!speechSupported) return
+    if (speaking) {
+      if (speakSource.current === 'intro') {
+        stopCurrentSpeech()
+        return
+      }
+      stopCurrentSpeech()
+    }
+    speakSource.current = 'intro'
+    setSpeaking(true)
+    void speakVoiceText(text, { onEnd: () => setSpeaking(false) })
+  }
+
+  // “再读选项”（设计 §3）：与“听一听”共享 speaking 状态与代际令牌，同一时间
+  // 只播一个流；播报中再点即停；点另一个按钮则停当前、起新的（speakSegments
+  // 开头先停掉正在读的）；只读传入的选项段、不写任何进度，家长预览下可用。
+  function toggleReadOptions(segments: string[]) {
+    if (!speechSupported) return
+    if (speaking) {
+      // 同按钮再点 = 停；“听一听”/反馈播报中点按 = 停当前、改读选项（设计 §3.2）。
+      if (speakSource.current === 'options') {
+        stopCurrentSpeech()
+        return
+      }
+      stopCurrentSpeech()
+    }
+    if (segments.length === 0) return
+    speakSource.current = 'options'
+    setSpeaking(true)
+    void speakSegments(segments, { onEnd: () => setSpeaking(false) })
   }
 
   // 朗读自动停止：换题、离开做题页时都停；组件卸载时也停
   useEffect(() => {
     stopVoice()
     setSpeaking(false)
+    speakSource.current = null
   }, [view.name, quizQ?.id, habitQuizKey])
   useEffect(() => () => stopVoice(), [])
 
@@ -2322,6 +2401,7 @@ export default function App() {
         ? tryDeriveThreeStep(quizQ, view.group as 3 | 4)
         : null
     if (!r || !('data' in r)) return
+    speakSource.current = 'auto'
     setSpeaking(true)
     void speakSegments([r.data.steps[0].prompt], { onEnd: () => setSpeaking(false) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2351,6 +2431,7 @@ export default function App() {
   useEffect(() => {
     if (view.name !== 'magic' || magicStage !== 'done' || !speechSupported) return
     const def = MAGIC_MAP[view.magic]
+    speakSource.current = 'auto'
     setSpeaking(true)
     void speakSegments([def.celebrate, def.rewardText], { onEnd: () => setSpeaking(false) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3386,6 +3467,19 @@ export default function App() {
               />
               <h2>{m.name}</h2>
               <p className="muted">{m.intro}</p>
+              {speechSupported && (
+                <button
+                  type="button"
+                  className={'speak-btn' + (speaking ? ' speaking' : '')}
+                  data-testid="habit-module-intro-speak"
+                  data-module={m.id}
+                  onClick={() => speakHabitIntro(m.intro)}
+                  aria-label={speaking ? '停止朗读' : '朗读模块介绍'}
+                  aria-pressed={speaking}
+                >
+                  {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+                </button>
+              )}
               <p className="big-line">
                 已答 {done}/10 题{earned ? ` · ✅ ${m.medal.name}` : ''}
               </p>
@@ -3437,6 +3531,17 @@ export default function App() {
       habitSortOrder.length === hItem.steps[0].options.length
         ? habitSortOrder
         : hItem.steps[0].options.map((_, i) => i)
+    // “再读选项”段表（设计 §3.3）：按屏幕显示顺序；choice/plate 读当前步选项，
+    // match 左列上→下再右列上→下共 6 段，sort 读排序区当前从上到下的选项；
+    // race 无固定选项列，不设此按钮（渲染处按 kind 排除）。
+    const hReadOptionSegments =
+      hItem.kind === 'match'
+        ? readOptionSegments(
+            [...hMatchLeftOrder, ...hMatchRightOrder].map((orig) => hItem.steps[0].options[orig]),
+          )
+        : hItem.kind === 'sort'
+          ? readOptionSegments(hSortOrder.map((origIdx) => hItem.steps[0].options[origIdx]))
+          : readOptionSegments(hChoiceOrder.map((optIdx) => hStep.options[optIdx]))
     const hIsLast = view.index + 1 >= hItems.length
     const hRaceStars = hItem.race ? habitRaceStars(raceEaten.length, hItem.race.starsAt) : 0
     const hPlateSlots: (string | null)[] =
@@ -3485,16 +3590,30 @@ export default function App() {
         <div className="card quiz-card" data-testid="habit-quiz" data-item={hItem.id} data-kind={hItem.kind}>
           <h2 className="quiz-title">{hItem.title}</h2>
           {speechSupported && (
-            <button
-              type="button"
-              className={'speak-btn' + (speaking ? ' speaking' : '')}
-              data-testid="habit-speak"
-              onClick={habitSpeakQuestion}
-              aria-label={speaking ? '停止朗读' : '朗读题目'}
-              aria-pressed={speaking}
-            >
-              {speaking ? '⏹️ 停一停' : '🔊 听一听'}
-            </button>
+            <div className="speak-row">
+              <button
+                type="button"
+                className={'speak-btn' + (speaking ? ' speaking' : '')}
+                data-testid="habit-speak"
+                onClick={habitSpeakQuestion}
+                aria-label={speaking ? '停止朗读' : '朗读题目'}
+                aria-pressed={speaking}
+              >
+                {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+              </button>
+              {hItem.kind !== 'race' && (
+                <button
+                  type="button"
+                  className={'speak-btn' + (speaking ? ' speaking' : '')}
+                  data-testid="read-options"
+                  onClick={() => toggleReadOptions(hReadOptionSegments)}
+                  aria-label={speaking ? '停止朗读' : '再读选项'}
+                  aria-pressed={speaking}
+                >
+                  {speaking ? '⏹️ 停一停' : '🔊 再读选项'}
+                </button>
+              )}
+            </div>
           )}
           <p className="quiz-story">{hItem.scenario}</p>
           <HabitSceneImage itemId={hItem.id} visual={hItem.visual} alt={hItem.title} />
@@ -3874,16 +3993,30 @@ export default function App() {
               </div>
               <h2 className="quiz-title">{mq.title}</h2>
               {speechSupported && (
-                <button
-                  type="button"
-                  className={'speak-btn' + (speaking ? ' speaking' : '')}
-                  data-testid="magic-speak"
-                  onClick={() => speakMagicText(`${mq.story} ${mq.question}`)}
-                  aria-label={speaking ? '停止朗读' : '朗读题目'}
-                  aria-pressed={speaking}
-                >
-                  {speaking ? '⏹️ 停一停' : '🔊 听一听'}
-                </button>
+                <div className="speak-row">
+                  <button
+                    type="button"
+                    className={'speak-btn' + (speaking ? ' speaking' : '')}
+                    data-testid="magic-speak"
+                    onClick={() => speakMagicText(`${mq.story} ${mq.question}`)}
+                    aria-label={speaking ? '停止朗读' : '朗读题目'}
+                    aria-pressed={speaking}
+                  >
+                    {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+                  </button>
+                  <button
+                    type="button"
+                    className={'speak-btn' + (speaking ? ' speaking' : '')}
+                    data-testid="read-options"
+                    onClick={() =>
+                      toggleReadOptions(readOptionSegments(morder.map((optIdx) => mq.options[optIdx])))
+                    }
+                    aria-label={speaking ? '停止朗读' : '再读选项'}
+                    aria-pressed={speaking}
+                  >
+                    {speaking ? '⏹️ 停一停' : '🔊 再读选项'}
+                  </button>
+                </div>
               )}
               <p className="quiz-story">{mq.story}</p>
               <Visual q={mq} />
@@ -4228,15 +4361,36 @@ export default function App() {
             </div>
             <h2 className="quiz-title">{q.title}</h2>
             {speechSupported && (
-              <button
-                type="button"
-                className={'speak-btn' + (speaking ? ' speaking' : '')}
-                onClick={toggleSpeak}
-                aria-label={speaking ? '停止朗读' : '朗读题目'}
-                aria-pressed={speaking}
-              >
-                {speaking ? '⏹️ 停一停' : '🔊 听一听'}
-              </button>
+              <div className="speak-row">
+                <button
+                  type="button"
+                  className={'speak-btn' + (speaking ? ' speaking' : '')}
+                  data-testid="speak-question"
+                  onClick={toggleSpeak}
+                  aria-label={speaking ? '停止朗读' : '朗读题目'}
+                  aria-pressed={speaking}
+                >
+                  {speaking ? '⏹️ 停一停' : '🔊 听一听'}
+                </button>
+                <button
+                  type="button"
+                  className={'speak-btn' + (speaking ? ' speaking' : '')}
+                  data-testid="read-options"
+                  onClick={() =>
+                    toggleReadOptions(
+                      readOptionSegments(
+                        guiding && threeStepData && threeStepIdx < 2
+                          ? stepOrder.map((optIdx) => threeStepData.steps[threeStepIdx].options[optIdx])
+                          : order.map((optIdx) => q.options[optIdx]),
+                      ),
+                    )
+                  }
+                  aria-label={speaking ? '停止朗读' : '再读选项'}
+                  aria-pressed={speaking}
+                >
+                  {speaking ? '⏹️ 停一停' : '🔊 再读选项'}
+                </button>
+              </div>
             )}
             <p className="quiz-story">{q.story}</p>
             <Visual q={q} />

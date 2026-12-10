@@ -510,7 +510,7 @@ async function main() {
       assert((await numCardTexts(page)).length === 0, '列式题不应再有数字卡片')
       await noOverflow(page, 'PR-Q01')
       const before = await spokenCount(page)
-      await page.locator('.speak-btn').click()
+      await page.locator('[data-testid="speak-question"]').click()
       const spoken = await waitSpoken(page, before, 1)
       assert(spoken.length === 1 && spoken[0] === `${q.story} ${q.question}`, `听一听应只读 story + question，实际：${JSON.stringify(spoken)}`)
       assert(!spoken[0].includes('1 +'), '听一听不应读出列式')
@@ -553,7 +553,7 @@ async function main() {
       // 再点“听一听”，应读 3 段 [story, question, 第 ① 步提示]，仍不读列式。
       await page.waitForFunction(() => window.__spoken.length >= 1, null, { timeout: 5000 })
       const before = await spokenCount(page)
-      await page.locator('.speak-btn').click()
+      await page.locator('[data-testid="speak-question"]').click()
       const spoken = await waitSpoken(page, before, 3)
       assert(spoken.length === 3, `听一听应读 3 段，实际 ${spoken.length} 段：${JSON.stringify(spoken)}`)
       assert(
