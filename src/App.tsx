@@ -1716,7 +1716,8 @@ export default function App() {
       const newPraise = PRAISES[Math.floor(Math.random() * PRAISES.length)]
       setMagicSolved(true)
       setMagicPraise(newPraise)
-      setMagicDone((prev) => ({ ...prev, [q.id]: true }))
+      // P0：预览里魔法圆点也不点亮（只看不记分）；奖励写入本就只在非预览时调。
+      if (!preview) setMagicDone((prev) => ({ ...prev, [q.id]: true }))
       if (speechSupported) {
         speakSource.current = 'feedback'
         setSpeaking(true)
@@ -2121,13 +2122,14 @@ export default function App() {
       setSolved(true)
       setPraise(newPraise)
       if (isPractice) {
-        setPracticeRound((prev) => ({ ...prev, [quizQ.id]: true }))
+        // P0：预览里本轮内存计数也不写（圆点与本轮结束计数都读它），只看不记分。
+        if (!preview) setPracticeRound((prev) => ({ ...prev, [quizQ.id]: true }))
         if (!preview) setPracticeProgress(recordPracticeAnswer(quizQ.id, true))
       } else if (isLadder) {
-        setLqRound((prev) => ({ ...prev, [quizQ.id]: true }))
+        if (!preview) setLqRound((prev) => ({ ...prev, [quizQ.id]: true }))
         if (!preview) setLadder(recordLadderTrained(view.level, quizQ.id))
       } else if (isWrongReview) {
-        setWrongRound((prev) => ({ ...prev, [quizQ.id]: true }))
+        if (!preview) setWrongRound((prev) => ({ ...prev, [quizQ.id]: true }))
         if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, true))
       } else {
         if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, true))
@@ -2156,17 +2158,18 @@ export default function App() {
       // 练功房例外：答错的题自动回到组内末尾重练一次（只重练一次），重练答对即计为该题答对。
       setSolved(true)
       if (isPractice) {
-        setPracticeRound((prev) => ({ ...prev, [quizQ.id]: false }))
+        // P0：预览里本轮内存计数与重练队列都不写（圆点与本轮结束计数都读它），只看不记分。
+        if (!preview) setPracticeRound((prev) => ({ ...prev, [quizQ.id]: false }))
         if (!preview) setPracticeProgress(recordPracticeAnswer(quizQ.id, false))
-        if (!practiceRetried.has(quizQ.id)) {
+        if (!preview && !practiceRetried.has(quizQ.id)) {
           setPracticeRetried((prev) => new Set(prev).add(quizQ.id))
           setPracticeQueue((prev) => [...prev, quizQ.id])
         }
       } else if (isLadder) {
-        setLqRound((prev) => ({ ...prev, [quizQ.id]: false }))
+        if (!preview) setLqRound((prev) => ({ ...prev, [quizQ.id]: false }))
         if (!preview) setLadder(recordLadderTrained(view.level, quizQ.id))
       } else if (isWrongReview) {
-        setWrongRound((prev) => ({ ...prev, [quizQ.id]: false }))
+        if (!preview) setWrongRound((prev) => ({ ...prev, [quizQ.id]: false }))
         if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, false))
       } else {
         if (!preview) setProgress(recordAnswer(quizQ.id, quizQ.module, false))
