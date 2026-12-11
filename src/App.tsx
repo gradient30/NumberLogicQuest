@@ -44,6 +44,8 @@ import { equationFor } from './data/equation'
 import type { EquationDisplay } from './data/equation'
 // 数学侧人名选项头像（2026-12-10）：15 张头像接进选项卡片（方案 A：56px 圆形、名字上方），只动显示层
 import { avatarUrlFor } from './data/mathAvatars'
+// 数学侧复合选项地点（2026-12-10，方案 C：人名+地点复合选项配头像+地点小图标），只动显示层
+import { parseCompoundOption } from './data/mathPlaces'
 // 练功房三步引导（2026-12-08）：第 3 组凑十 / 第 4 组破十，只读推导，不改题库；
 // 推导失败返回 error，调用方不显示引导、走原流程。
 import { makeTenSongLine, tryDeriveThreeStep } from './data/threeStep'
@@ -711,6 +713,24 @@ const MATH_OPT_ICONS = ['🐰', '🐶', '🐱', '🐼']
 function OptionArt({ text }: { text: string }) {
   const stripped = stripEmoji(text)
   if (stripped !== text || stripped === '') return <span className="option-art-label">{text}</span>
+  // 复合选项（方案 C）：人名+地点，如“阿宝，椰子岛”——头像在上、文字在中、地点小图标在下；
+  // 人已知、地点未知时只出头像；人未知时落回既有分支。地点 emoji 不读（aria-hidden）。
+  const compound = parseCompoundOption(stripped)
+  if (compound) {
+    const compoundAvatar = avatarUrlFor(compound.person)
+    if (compoundAvatar) {
+      return (
+        <span className="option-art">
+          <img className="option-avatar" src={compoundAvatar} alt="" aria-hidden="true"
+            onError={(e) => { e.currentTarget.style.display = 'none' }} />
+          <span className="option-art-label">{text}</span>
+          {compound.place ? (
+            <span className="option-place-emoji" aria-hidden="true">{compound.place}</span>
+          ) : null}
+        </span>
+      )
+    }
+  }
   // 人名头像（方案 A）：选项文字恰好等于一个人名时，头像放卡片内、名字上方；
   // 复合选项（如“阿宝，椰子岛”）无精确匹配，返回 null 保持纯文字；头像不读。
   const avatar = avatarUrlFor(stripped)
