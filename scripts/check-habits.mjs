@@ -524,12 +524,12 @@ async function playHabitItem(page, itemId, { wrongFirst = false } = {}) {
     const fb = await page.locator('[data-testid="habit-feedback"]').innerText()
     assert(fb.includes(step.explain), `排对反馈应含讲解，实际：${fb}`)
   } else if (item.kind === 'race') {
-    throw new Error('race 题请用 playRace 单独跑（含 60 秒计时）')
+    throw new Error('race 题请用 playRace 单独跑')
   } else {
     throw new Error(`未知 kind：${item.kind}`)
   }
 }
-/** race 单独跑：开始 → 10 个食物各点一次（嚼一嚼瞬间）→ 等 60 秒结算 */
+/** race 单独跑：开始 → 10 个食物各点一次（嚼一嚼瞬间）→ 吃完即结算（无倒计时） */
 async function playRace(page, itemId) {
   const item = ITEM[itemId]
   assert(item?.kind === 'race', `${itemId} 应为 race 题`)
@@ -539,7 +539,7 @@ async function playRace(page, itemId) {
   for (const food of item.race.foods) {
     const btn = page.locator(`[data-testid="habit-race-food"][data-food="${food}"]`)
     await btn.click()
-    // 点后先出现“嚼一嚼 😋”瞬间
+    // 点后先出现“嚼一嚼”瞬间
     await page.waitForFunction(
       (f) =>
         [...document.querySelectorAll('[data-testid="habit-race-food"]')].some(
@@ -553,11 +553,12 @@ async function playRace(page, itemId) {
   }
   const eaten = await page.locator('[data-testid="habit-race-eaten"]').innerText()
   assert(eaten.includes('10'), `10 个食物都点后应显示吃了 10 个，实际：${eaten}`)
-  await page.waitForSelector('[data-testid="habit-race-result"]', { timeout: 70000 })
+  await page.waitForSelector('[data-testid="habit-race-result"]', { timeout: 15000 })
   const stars = (await page.locator('[data-testid="habit-race-stars"]').innerText()).trim()
-  assert(stars === '⭐⭐⭐', `吃掉 10 个应为 3 星，实际：${stars}`)
+  assert(stars.includes('⭐⭐⭐'), `吃完应完成即给 3 星，实际：${stars}`)
   const result = await page.locator('[data-testid="habit-race-result"]').innerText()
-  assert(result.includes(HABIT_COPY['habit-race-timeup']), `结算应含时间到文案，实际：${result}`)
+  assert(result.includes(HABIT_COPY['habit-race-done']), `结算应含吃完文案，实际：${result}`)
+  assert(!result.includes('还剩') && !result.includes('秒'), `结算不应有倒计时文案，实际：${result}`)
   assert(result.includes(item.steps[0].explain), `结算应含讲解，实际：${result}`)
 }
 async function assertNoOverflow(page, label) {
@@ -699,10 +700,10 @@ async function main() {
       await playHabitItem(page, 'H3-01', { wrongFirst: true })
       st = await getStore(page, HABITS_KEY)
       assert(st.answered['H3-01']?.correct === true, 'sort 排对后应写记录')
-      // race：60 秒计时、10 个食物、3 星结算
+      // race：无倒计时、10 个食物吃完、完成即给 3 星结算
       await playRace(page, 'H1-10')
       st = await getStore(page, HABITS_KEY)
-      assert(st.answered['H1-10']?.correct === true, 'race 吃满 3 星后应写记录')
+      assert(st.answered['H1-10']?.correct === true, 'race 吃完后应写记录')
       assert(Object.keys(st.answered).length === 5, `5 道题后已答应为 5，实际 ${Object.keys(st.answered).length}`)
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
     } finally { await ctx.close() }
@@ -837,6 +838,9 @@ async function main() {
         // 答对后弹框开着：点框内“回生活习惯小岛”关框回列表（题下返回被遮罩盖住）
         await page.locator('[data-testid="result-dialog-back"]').click()
         await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
+        // 习惯岛预览保持原样（John 2026-12-10 定夺）：网页版预览答过的卡片变绿打勾
+        const chip = await page.locator(`[data-testid="habit-item-go"][data-item="${itemId}"]`).innerText()
+        assert(chip.includes('✅'), `网页版预览下 ${itemId} 卡片应打勾（保持原样），实际：${chip}`)
       }
       // 预览里通关模块 2（10 项全答）：庆祝块只显示预览提示，不发勋章
       const module2 = HABIT_ITEMS.filter((x) => x.module === 2).map((x) => x.id)
@@ -902,7 +906,7 @@ async function main() {
         // sort 做题
         await openHabitItem(page, 'H3-01')
         await assertNoOverflow(page, `${vp.width}px sort 做题`)
-        // race 进行中（不跑满 60 秒，只验进行中布局）
+        // race 进行中（只验进行中布局）
         await page.locator('.quiz-header .back').click()
         await page.waitForSelector('[data-testid="habit-box"]', { timeout: 5000 })
         await openHabitItem(page, 'H1-10')
@@ -1100,8 +1104,8 @@ async function main() {
       assert(JSON.stringify(got) === JSON.stringify(sWant), `H3-06 再读选项应为 ${JSON.stringify(sWant)}，实际 ${JSON.stringify(got)}`)
       // race：H1-10 不设“再读选项”按钮，但仍有“听一听”
       await openHabitItem(page, 'H1-10')
-      assert((await page.locator('[data-testid="read-options"]').count()) === 0, '吃饭小比赛不应有“再读选项”按钮')
-      assert((await page.locator('[data-testid="habit-speak"]').count()) === 1, '吃饭小比赛仍应有“听一听”按钮')
+      assert((await page.locator('[data-testid="read-options"]').count()) === 0, '慢慢吃饭不应有“再读选项”按钮')
+      assert((await page.locator('[data-testid="habit-speak"]').count()) === 1, '慢慢吃饭仍应有“听一听”按钮')
       assert((await pageErrors(page)).length === 0, `页面报错：${(await pageErrors(page)).join('; ')}`)
       return 'intro 5/5 可读；choice/match/sort 再读选项按显示顺序；race 无按钮'
     } finally { await ctx.close() }

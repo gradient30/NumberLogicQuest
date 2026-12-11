@@ -28,7 +28,7 @@ const { HABIT_ITEMS } = await import(bundleHabits)
 const mod = await import(bundleImages)
 const {
   HABIT_OPTION_IMAGES, habitOptionImages, habitSceneImage, habitModuleImage,
-  habitMedalImage, HABIT_BOX_IMAGE, HABIT_PLATE_EMPTY_IMAGE, HABIT_CHEW_IMAGE,
+  habitMedalImage, HABIT_BOX_IMAGE, HABIT_PLATE_EMPTY_IMAGE, HABIT_CHEW_IMAGE, HABIT_STAR_IMAGE,
   HABIT_DRESS_STEPS,
 } = mod
 
@@ -68,10 +68,11 @@ console.log(`选项槽位：${slots} 个（预期 181），未 resolve：${unres
 if (slots !== 181) failMsg(`槽位总数 ${slots} ≠ 181`)
 for (const u of unresolved) failMsg(`未 resolve：${u}`)
 
-// ② 映射表 key 数（去 emoji 唯一选项文字 153；同义合并后 148 种概念）
+// ② 映射表 key 数（去 emoji 唯一选项文字 150；2026-12-11 模块 2 三题改排序：
+//   删 7 个旧选项标签、加 4 个排序步标签，153-7+4=150）
 const keys = Object.keys(HABIT_OPTION_IMAGES)
-console.log(`映射 key：${keys.length} 个（预期 153 种去 emoji 选项文字）`)
-if (keys.length !== 153) failMsg(`映射 key 数 ${keys.length} ≠ 153`)
+console.log(`映射 key：${keys.length} 个（预期 150 种去 emoji 选项文字）`)
+if (keys.length !== 150) failMsg(`映射 key 数 ${keys.length} ≠ 150`)
 
 // ③ 场景图/模块卡/勋章/宝盒/餐盘底图/嚼一嚼/穿衣步骤
 for (const item of HABIT_ITEMS) noteUse(habitSceneImage(item.id), `${item.id} 场景图`)
@@ -82,26 +83,28 @@ for (let m = 1; m <= 5; m++) {
 noteUse(HABIT_BOX_IMAGE, '习惯宝盒')
 noteUse(HABIT_PLATE_EMPTY_IMAGE, '餐盘底图')
 noteUse(HABIT_CHEW_IMAGE, '嚼一嚼')
+noteUse(HABIT_STAR_IMAGE, '慢慢吃饭完成星星')
 for (const f of HABIT_DRESS_STEPS) noteUse(f, 'H3-02 穿衣步骤')
 
 // ④ 252 个文件逐个核对用途。未用文件必须逐个有原因：
 //   预期未用 = 配角/说明-only 文件——内容已合成为 50 张场景图（scene-*），
 //   或只出现在 scenario/explain/hint 文字里，App 没有独立图片槽位。
-//   A1 配角 5 张（香蕉/橘子/饼干/糖果只在 scenario，肉只在 H1-04 scenario/explain）；
-//   A2 说明-only 1 张（body-water-energy，H1-07/H4-01 explain 用）；
-//   A3 配角 32 张（洗手池/牙刷/书包等场景底与道具，已画进场景图；
-//   item-plate 被任务指定的 dyn-plate-empty 餐盘底图取代）。
-//   除此 38 张外，任何未用文件都算 FAIL。
+//   2026-12-11 更新：原 38 张中 food-cookie/item-car/item-star 已自然用上；
+//   模块 2 三题改排序后，5 张旧错误选项图（act-no-grab-cookie 等）不再有槽位。
+//   现预期未用 40 张 = 原 38 - 3 已用 + 5 旧错误选项图。
+//   除此 40 张外，任何未用文件都算 FAIL。
 const EXPECTED_UNUSED = new Set([
   'body-water-energy.webp',
-  'food-banana.webp', 'food-candy.webp', 'food-cookie.webp', 'food-meat.webp', 'food-orange.webp',
+  'food-banana.webp', 'food-candy.webp', 'food-meat.webp', 'food-orange.webp',
+  'act-no-grab-cookie.webp', 'act-no-sneak-cookie.webp', 'act-no-smile-leave.webp',
+  'act-no-look-clouds.webp', 'act-no-look-toes.webp',
   'item-alarm-clock.webp', 'item-apron.webp', 'item-ball.webp', 'item-bed.webp',
-  'item-bowl.webp', 'item-car.webp', 'item-chair.webp', 'item-handrail.webp',
+  'item-bowl.webp', 'item-chair.webp', 'item-handrail.webp',
   'item-high-shelf.webp', 'item-hopscotch.webp', 'item-laundry-basket.webp',
   'item-pajamas.webp', 'item-phone.webp', 'item-plate.webp', 'item-schoolbag.webp',
   'item-sink.webp', 'item-slide.webp', 'item-soap.webp', 'item-socks.webp',
   'item-soft-mat.webp', 'item-spoon.webp', 'item-sport-shoes.webp', 'item-stairs.webp',
-  'item-star.webp', 'item-steps.webp', 'item-toothbrush.webp', 'item-toothpaste.webp',
+  'item-steps.webp', 'item-toothbrush.webp', 'item-toothpaste.webp',
   'item-towel.webp', 'item-toy-box.webp', 'item-tunnel.webp', 'item-tv.webp', 'item-twig.webp',
 ])
 const unused = [...inR2].filter((f) => !used.has(f)).sort()

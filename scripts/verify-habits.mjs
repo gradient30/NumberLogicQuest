@@ -2,8 +2,8 @@
 // 只读数据（habits.ts + habits-copy.json），不启动浏览器，不改数据，不推代码。
 // 校验：① 50 项齐全（每模块 10 项）、id 唯一、标题唯一、story/question 不重复；
 // ② options 不重复、answer 在范围内；③ match 恰好 3 对、配对表自洽；
-// ④ sort 的 answer 是 0..n-1 的排列；⑤ race 参数合法（seconds > 0、
-//   starsAt 严格递增、foods 数量 ≥ 最大星数、step options 与 race.foods 一致）；
+// ④ sort 的 answer 是 0..n-1 的排列；⑤ race 参数合法（无倒计时/数量星：
+//   不得带 seconds/starsAt，foods 非空不重复、step options 与 race.foods 一致）；
 // ⑥ plate 恰好 3 步、choice/match/sort/race 的步数符合约定；
 // ⑦ scenario 恰好 1 句、explain 含“因为…所以…”；
 // ⑧ COPY 的 key 全被 habits-copy.json 覆盖且文本逐字一致；
@@ -11,7 +11,7 @@
 // ⑩ 禁词扫描 0 命中（坏孩子/不乖/笨/丑/恶心/会生大病/住院/打针/会死/惩罚/
 //   再不吃就…/太棒了/太棒啦/真棒/真聪明）；“容易生病”全文件至多出现 1 次；
 // ⑪ 营养表述复核：全部文本中出现阿拉伯数字或 ml/g/毫升/克/每天…次等
-//   数字型断言一律报出（期望 0 条，race 的秒数只在 race.seconds 数据里，不进文本）。
+//   数字型断言一律报出（期望 0 条）。
 import { execSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
@@ -157,10 +157,8 @@ check('race 参数合法', () => {
   assert(races.length > 0, '应至少有 1 道 race 题')
   for (const item of races) {
     assert(item.race, `${item.id} race 应有 race 参数`)
-    assert(Number.isInteger(item.race.seconds) && item.race.seconds > 0, `${item.id} seconds 应为正整数`)
-    const [a, b, c] = item.race.starsAt
-    assert(Number.isInteger(a) && Number.isInteger(b) && Number.isInteger(c) && a < b && b < c, `${item.id} starsAt 应严格递增，实际 ${item.race.starsAt}`)
-    assert(item.race.foods.length >= c, `${item.id} foods ${item.race.foods.length} 个少于最大星数 ${c}`)
+    assert(!('seconds' in item.race) && !('starsAt' in item.race), `${item.id} race 不应带 seconds/starsAt（无倒计时、无数量星）`)
+    assert(item.race.foods.length > 0, `${item.id} race.foods 不应为空`)
     assert(new Set(item.race.foods).size === item.race.foods.length, `${item.id} race.foods 有重复`)
     assert(
       JSON.stringify(item.steps[0].options) === JSON.stringify(item.race.foods),

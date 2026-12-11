@@ -96,6 +96,7 @@ import {
   habitOptionImages,
   HABIT_BOX_IMAGE,
   HABIT_CHEW_IMAGE,
+  HABIT_STAR_IMAGE,
   HABIT_DRESS_STEPS,
 } from './data/habitImages'
 import {
@@ -1528,7 +1529,6 @@ export default function App() {
   // 反馈朗读处记下来。只读不写进度。
   const lastHabitFeedback = useRef<string[]>([])
   const [raceRunning, setRaceRunning] = useState(false)
-  const [raceLeft, setRaceLeft] = useState(60)
   const [raceEaten, setRaceEaten] = useState<string[]>([])
   const [raceChewing, setRaceChewing] = useState<string | null>(null)
   const [raceDone, setRaceDone] = useState(false)
@@ -1964,7 +1964,6 @@ export default function App() {
     setHabitSortPicked([])
     setHabitPlateChoices([])
     setRaceRunning(false)
-    setRaceLeft(item.race?.seconds ?? 60)
     setRaceEaten([])
     setRaceChewing(null)
     setRaceDone(false)
@@ -2180,21 +2179,18 @@ export default function App() {
       }
     }
   }
-  function habitRaceStars(eaten: number, starsAt: [number, number, number]): number {
-    return eaten >= starsAt[2] ? 3 : eaten >= starsAt[1] ? 2 : eaten >= starsAt[0] ? 1 : 0
-  }
-  // race 结算：时间到出星星与讲解；吃够 1 星线记为答对。
+  // race（慢慢吃饭）结算：全部吃完才结算，星星完成即给（固定 3 颗，
+  // 不按数量、不看快慢；2026-12-11 去倒计时与数量星）。
   function finishRace() {
     const item = habitCurrentItem()
     if (!item || !item.race || raceDone) return
-    const stars = habitRaceStars(raceEaten.length, item.race.starsAt)
     setRaceDone(true)
     setRaceRunning(false)
-    const celebrated = finishHabitItem(item, stars >= 1)
+    const celebrated = finishHabitItem(item, true)
     habitSpeak(
       celebrated && !preview
-        ? [HABIT_COPY['habit-race-timeup'], item.steps[0].explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
-        : [HABIT_COPY['habit-race-timeup'], item.steps[0].explain],
+        ? [HABIT_COPY['habit-race-done'], item.steps[0].explain, HABIT_COPY['habit-module-complete'], HABIT_COPY[`habit-m${item.module}-reward`]]
+        : [HABIT_COPY['habit-race-done'], item.steps[0].explain],
     )
   }
   function startRace() {
@@ -2207,9 +2203,10 @@ export default function App() {
         : [item.scenario, item.steps[0].question],
     )
   }
-  // race 点食物：先显示“嚼一嚼 😋”瞬间（只显示、不朗读），再消失计分。
+  // race 点食物：先显示“嚼一嚼”瞬间（只显示、不朗读，600ms，两端一致），
+  // 嚼的时候不能点下一样（细嚼慢咽），嚼完才算吃完这一样。
   function raceClickFood(food: string) {
-    if (!raceRunning || raceDone || raceEaten.includes(food) || raceChewing === food) return
+    if (!raceRunning || raceDone || raceEaten.includes(food) || raceChewing !== null) return
     setRaceChewing(food)
     window.setTimeout(() => {
       setRaceEaten((prev) => (prev.includes(food) ? prev : [...prev, food]))
@@ -2659,20 +2656,16 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view.name, quizQ?.id])
 
-  // 吃饭小比赛计时：进行中每秒减 1，到 0 自动结算。
+  // 慢慢吃饭：全部食物都吃完才结算（无倒计时，不催快）。
   useEffect(() => {
     if (view.name !== 'habit-quiz' || !raceRunning || raceDone) return
-    if (raceLeft <= 0) {
-      finishRace()
-      return
-    }
-    const t = window.setTimeout(() => setRaceLeft((v) => v - 1), 1000)
-    return () => window.clearTimeout(t)
+    const item = habitCurrentItem()
+    if (item?.race && raceEaten.length >= item.race.foods.length) finishRace()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.name, raceRunning, raceDone, raceLeft])
+  }, [view.name, raceRunning, raceDone, raceEaten])
 
-  // 比赛结算出现时滚动到结算区（390px 下首屏能看到星星与讲解；
-  // 结算块有 scroll-margin-top，吸顶计时行不会盖住星星）。
+  // 结算出现时滚动到结算区（390px 下首屏能看到星星与讲解；
+  // 结算块有 scroll-margin-top，吸顶进度行不会盖住星星）。
   useEffect(() => {
     if (!raceDone) return
     document.querySelector('[data-testid="habit-race-result"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -3810,7 +3803,6 @@ export default function App() {
     const hIsLast = view.index + 1 >= hItems.length
     // 弹框主按钮文案：还有未答题 → 下一题；本模块已答完 → 回生活习惯小岛。
     const hHasNext = hItems.some((it) => !habitAnsweredHere(it.id))
-    const hRaceStars = hItem.race ? habitRaceStars(raceEaten.length, hItem.race.starsAt) : 0
     const hPlateSlots: (string | null)[] =
       hItem.kind === 'plate'
         ? hItem.steps.map((s, i) =>
@@ -4036,15 +4028,20 @@ export default function App() {
           {hItem.kind === 'race' && hItem.race && (
             <div data-testid="habit-race">
               {!raceRunning && !raceDone && (
-                <button className="primary" data-testid="habit-race-start" onClick={startRace}>
-                  开始吃饭小比赛 ▶
-                </button>
+                <>
+                  <p className="muted" data-testid="habit-race-how">
+                    {HABIT_COPY['habit-race-how']}
+                  </p>
+                  <button className="primary" data-testid="habit-race-start" onClick={startRace}>
+                    开始慢慢吃 ▶
+                  </button>
+                </>
               )}
               {(raceRunning || raceDone) && (
                 <>
                   <div className="habit-race-timer" data-testid="habit-race-timer">
                     <p className="big-line" data-testid="habit-race-time">
-                      ⏱️ {raceDone ? '时间到了' : `还剩 ${raceLeft} 秒`}
+                      {raceDone ? '都吃完了' : '慢慢嚼，吃完一样再点下一样'}
                     </p>
                     <p className="big-line" data-testid="habit-race-eaten">
                       吃了 {raceEaten.length} 个食物
@@ -4061,7 +4058,7 @@ export default function App() {
                           data-testid="habit-race-food"
                           data-food={food}
                           data-eaten={eaten ? 'true' : 'false'}
-                          disabled={!raceRunning || raceDone || eaten}
+                          disabled={!raceRunning || raceDone || eaten || raceChewing !== null}
                           onClick={() => raceClickFood(food)}
                           style={eaten ? { opacity: 0.35 } : undefined}
                         >
@@ -4090,9 +4087,15 @@ export default function App() {
               {raceDone && (
                 <div className="feedback correct-box pop" data-testid="habit-race-result">
                   <div className="praise habit-star-pop" data-testid="habit-race-stars">
-                    {'⭐'.repeat(hRaceStars) || '没有星星'}
+                    <HabitImage
+                      file={HABIT_STAR_IMAGE}
+                      alt="小星星"
+                      className="habit-medal-img"
+                      fallback={<span>⭐</span>}
+                    />{' '}
+                    ⭐⭐⭐
                   </div>
-                  <div>{HABIT_COPY['habit-race-timeup']}</div>
+                  <div>{HABIT_COPY['habit-race-done']}</div>
                   <div className="explain">{hItem.steps[0].explain}</div>
                   <button
                     className="chip-btn"
@@ -4101,7 +4104,6 @@ export default function App() {
                       stopVoice()
                       setSpeaking(false)
                       setRaceRunning(false)
-                      setRaceLeft(hItem.race?.seconds ?? 60)
                       setRaceEaten([])
                       setRaceChewing(null)
                       setRaceDone(false)
@@ -4140,7 +4142,7 @@ export default function App() {
 
           {/* 答对反馈与勋章庆祝已整体搬进结果弹框（见本页末尾），题下不留两份。 */}
 
-          {/* race 本批不动（§3-8）：仍用现有结果块 + 题下“下一题”按钮。 */}
+          {/* race 用现有结果块 + 题下“下一题”按钮。 */}
           {raceDone && (
             <button className="primary" data-testid="habit-next" onClick={goNextHabit}>
               {hIsLast ? '回生活习惯小岛 ▶' : '下一题 ▶'}
@@ -4622,11 +4624,11 @@ export default function App() {
                       ? deriveDrillDiagram(wq, lqResult.level as DrillLevelId)
                       : null
                   return (
-                    <div key={id} className="ladder-wrong-item">
-                      <p><b>{wq.title}</b>：正确答案是 {wq.options[wq.answer]}</p>
+                    <details key={id} className="ladder-wrong-item">
+                      <summary><b>{wq.title}</b>：正确答案是 {wq.options[wq.answer]}</summary>
                       <p className="muted">{wq.explain}</p>
                       {wd && <BondDiagram data={wd} color={ladderColor} label="分解图" />}
-                    </div>
+                    </details>
                   )
                 })}
               </div>
@@ -4863,7 +4865,7 @@ export default function App() {
             </div>
           ) : (
             <div className="feedback wrong-box">
-              <div>❌ 答错了，正确答案是 {q.options[q.answer]}</div>
+              <div>❌ 答错了</div>
               <div className="explain">{stripWrongPrefix(q.explain)}</div>
               {bondDiagram && (
                 <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />

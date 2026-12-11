@@ -1,8 +1,7 @@
 // 生活习惯小岛 · 图片映射（网页版视觉升级，2026-12-08）
 // 来源：src/data/habits.ts 的选项文字 + 资产清单
 //   ~/workspace/research_notes/number-logic-quest/habits-visual-asset-list.md
-//   （§六去重对照：181 槽位 → 153 种去 emoji 选项文字 → 同义合并 4 组 →
-//   148 种唯一选项文字，对应 147 个独立文件 + 2 个组合选项拼合）。
+//   （181 槽位；2026-12-11 模块 2 三题改排序后 150 种去 emoji 选项文字）。
 // 本文件只做“选项文字 → R2 文件名”映射，不改任何题目文本、答案、讲解、
 // 语音、进度、勋章逻辑。key 是去掉选项文字开头 emoji 前缀与空格后的文本。
 // 同义合并（清单 §六）：轻轻绕过去＝绕开走过去；马上跑开＝跑开不管；
@@ -27,9 +26,7 @@ export function stripOptionEmoji(label: string): string {
 }
 
 /**
- * 选项文字（去 emoji 后）→ R2 图片文件（不含 images/ 前缀）。
- * 148 种唯一选项文字：A1 食物 18 + A2 概念 7 + A5 抽象 3 + A3 小石子 1
- * + A4 动作 117（116 个独立文件，走路踢东西复用踢一脚玩）+ 组合 2。
+ * 选项文字（去 emoji 后）→ R2 图片文件（不含 images/ 前缀），共 150 个 key。
  */
 export const HABIT_OPTION_IMAGES: Record<string, HabitImageRef> = {
   // ---- A1 食物与饮品（18 张直接作选项图） ----
@@ -68,8 +65,11 @@ export const HABIT_OPTION_IMAGES: Record<string, HabitImageRef> = {
   // ---- A4 正确做法（47 张；含配对左卡 2 张，见“撞到别人/想吃别人的饼干”） ----
   '轻轻绕过去': 'act-ok-walk-around.webp',
   '绕开走过去': 'act-ok-walk-around.webp',
-  '说对不起，问他疼不疼': 'act-ok-sorry.webp',
   '说对不起': 'act-ok-sorry.webp',
+  '问他疼不疼': 'act-ok-sorry.webp', // H2-03 排序步：复用说对不起图（2026-12-11）
+  '等他同意了': 'act-ok-ask-first.webp', // H2-05 排序步：复用先问一问图
+  '再拿一块吃': 'food-cookie.webp', // H2-05 排序步：38 张未用图之一，饼干本图自然用上
+  '看到小车': 'item-car.webp', // H2-08 排序步：38 张未用图之一，路边小车本图自然用上
   '对不起，我帮你擦干净': 'act-ok-sorry-wipe.webp',
   '先问一问': 'act-ok-ask-first.webp',
   '先问一问他，可不可以分一点': 'act-ok-ask-cookie.webp',
@@ -122,17 +122,11 @@ export const HABIT_OPTION_IMAGES: Record<string, HabitImageRef> = {
   '踩着它跳一跳': 'act-no-hop-pebble.webp',
   '用脚踢到一边去': 'act-no-kick-twig.webp',
   '站在上面踩着玩': 'act-no-stand-twig.webp',
-  '马上跑开': 'act-no-run-away.webp',
   '跑开不管': 'act-no-run-away.webp',
-  '笑一笑走开': 'act-no-smile-leave.webp',
-  '直接拿过来吃': 'act-no-grab-cookie.webp',
-  '趁他不注意拿走': 'act-no-sneak-cookie.webp',
   '直接抢过来': 'act-no-snatch.webp',
   '把苹果藏起来': 'act-no-hide-apple.webp',
   '藏起来不给他看': 'act-no-hide-oranges.webp',
   '说家里没有橘子': 'act-no-lie-oranges.webp',
-  '看天上的云': 'act-no-look-clouds.webp',
-  '低头看自己的脚尖': 'act-no-look-toes.webp',
   '继续冲过去': 'act-no-rush-through.webp',
   '闭上眼睛跑': 'act-no-eyes-closed-run.webp',
   '先穿外套，再穿内衣': 'act-no-dress-wrong.webp',
@@ -226,6 +220,9 @@ export const HABIT_PLATE_EMPTY_IMAGE = 'dyn-plate-empty.webp'
 
 /** 嚼一嚼图（race 玩法说明，A4-C46，无选项槽位）。 */
 export const HABIT_CHEW_IMAGE = 'act-ok-chew.webp'
+
+/** 慢慢吃饭完成星星图（38 张未用图之一，2026-12-11 自然用上：完成即给的星星）。 */
+export const HABIT_STAR_IMAGE = 'item-star.webp'
 
 /** H3-02 穿衣两步：内衣 → 外套（步骤图轮播用；正确顺序整图见 act-ok-dress-order.webp）。 */
 export const HABIT_DRESS_STEPS = ['item-underwear.webp', 'item-coat.webp']

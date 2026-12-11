@@ -32,7 +32,7 @@ export interface HabitItem {
   scenario: string // 恰好 1 句简短情景
   visual: string[] // emoji 或图示 key
   steps: HabitStep[] // choice/match: 1 步；plate: 3 步（一格一步：主食/蛋白质/蔬菜）；sort: 1 步；race: 1 步（说明步，question 为玩法说明）
-  race?: { seconds: number; foods: string[]; starsAt: [number, number, number] } // 仅 race：限时秒数、可点的食物、得 1/2/3 星要吃掉的数量
+  race?: { foods: string[] } // 仅 race：可点的食物；无倒计时、无数量星，吃完即完成（2026-12-11 去“快/多”信号）
 }
 
 export interface HabitModuleDef {
@@ -54,10 +54,10 @@ export const HABIT_COPY: Record<string, string> = {
   'habit-m3-intro': '自理小能手：自己穿衣、洗手、刷牙、整理玩具。',
   'habit-m4-intro': '生活小习惯：早睡早起、有礼貌、排队等一等。',
   'habit-m5-intro': '运动小健将：跑、跳、单脚站、拍球、钻爬，动起来。',
-  'habit-race-how': '吃饭小比赛：时间到了之前，点一点盘子里的食物，把它们吃掉，吃得越多，星星越多。',
+  'habit-race-how': '慢慢吃饭：点一点盘子里的食物，每一口都嚼一嚼再咽下去，吃完一样，再点下一样。',
   'habit-match-how': '先点左边一个，再点右边一个，配对了打勾。',
-  'habit-race-timeup': '时间到了，看看你吃了多少。',
-  'habit-race-again': '再比一次。',
+  'habit-race-done': '都吃完了，慢慢嚼，吃得香。',
+  'habit-race-again': '再吃一次。',
   'habit-correct': '答对了。',
   'habit-wrong': '再想一想，看看提示再选一次。',
   'habit-try-again': '再试一次。',
@@ -160,7 +160,7 @@ export const HABIT_ITEMS: HabitItem[] = [
       options: ['钙', '糖', '水'],
       answer: 0,
       hint: '牛奶里有钙，钙能让骨头和牙齿结实。',
-      explain: '因为牛奶里有钙，所以喝了牛奶，骨头和牙齿会结实。',
+      explain: '因为牛奶里有钙，所以喝了牛奶，骨头和牙齿会结实。钙不够的时候，骨头和牙齿就没有那么结实，所以喝牛奶能帮身体补上钙。',
     }],
   },
   {
@@ -244,20 +244,18 @@ export const HABIT_ITEMS: HabitItem[] = [
     ],
   },
   {
-    id: 'H1-10', module: 1, kind: 'race', title: '吃饭小比赛',
-    scenario: '学校里吃饭有比赛，把盘子里的饭都吃完，就能得到小星星。',
+    id: 'H1-10', module: 1, kind: 'race', title: '慢慢吃饭',
+    scenario: '午饭时间到了，盘子里有好多食物，慢慢吃，每一口都嚼一嚼。',
     visual: ['🍚', '🥚', '🥛', '🥦'],
     steps: [{
-      question: '吃饭小比赛开始了，时间到了之前，点一点盘子里的食物，每一口都嚼一嚼再吃掉，把它们都吃完。',
+      question: '点一点盘子里的食物，每一口都嚼一嚼再咽下去，吃完一样，再点下一样。',
       options: ['🍚 米饭', '🥚 鸡蛋', '🥛 牛奶', '🥦 西兰花', '🥕 胡萝卜', '🍅 西红柿', '🍎 苹果', '🍗 鸡腿', '🍞 面包', '🥬 青菜'],
       answer: 0,
-      hint: '点一点食物，就能把它吃掉。',
-      explain: '因为每一口都嚼一嚼再咽下去，所以吃得香，也能得到小星星。',
+      hint: '点一点食物，嚼一嚼再咽下去。',
+      explain: '因为每一口都嚼一嚼再咽下去，所以吃得香，肚子也舒服。',
     }],
     race: {
-      seconds: 60,
       foods: ['🍚 米饭', '🥚 鸡蛋', '🥛 牛奶', '🥦 西兰花', '🥕 胡萝卜', '🍅 西红柿', '🍎 苹果', '🍗 鸡腿', '🍞 面包', '🥬 青菜'],
-      starsAt: [5, 8, 10],
     },
   },
 
@@ -287,13 +285,13 @@ export const HABIT_ITEMS: HabitItem[] = [
     }],
   },
   {
-    id: 'H2-03', module: 2, kind: 'choice', title: '撞到别人了',
+    id: 'H2-03', module: 2, kind: 'sort', title: '撞到别人了',
     scenario: '小红跑着跑着，不小心撞到了前面的小朋友，他揉着胳膊。',
     visual: ['🤝'],
     steps: [{
-      question: '撞到别人了，应该怎么做？',
-      options: ['说对不起，问他疼不疼', '马上跑开', '笑一笑走开'],
-      answer: 0,
+      question: '撞到别人了，应该怎么做？把做法按顺序排一排。',
+      options: ['说对不起', '问他疼不疼', '慢慢停下来，像踩了小刹车'],
+      answer: [2, 0, 1],
       hint: '撞到别人，先说对不起，再问问他疼不疼。',
       explain: '因为说对不起能让别人心里舒服一点，所以撞到别人要先说对不起。',
     }],
@@ -311,13 +309,13 @@ export const HABIT_ITEMS: HabitItem[] = [
     }],
   },
   {
-    id: 'H2-05', module: 2, kind: 'choice', title: '想吃别人的饼干',
+    id: 'H2-05', module: 2, kind: 'sort', title: '想吃别人的饼干',
     scenario: '同桌的饼干闻起来很香，小刚也想吃一块。',
     visual: ['🍪'],
     steps: [{
-      question: '想吃别人的饼干，应该怎么做？',
-      options: ['先问一问他，可不可以分一点', '直接拿过来吃', '趁他不注意拿走'],
-      answer: 0,
+      question: '想吃别人的饼干，应该怎么做？把做法按顺序排一排。',
+      options: ['等他同意了', '再拿一块吃', '先问一问他，可不可以分一点'],
+      answer: [2, 0, 1],
       hint: '别人的东西，先问一问再拿。',
       explain: '因为饼干是别人的，所以想吃要先问一问，别人同意了再吃。',
     }],
@@ -347,13 +345,13 @@ export const HABIT_ITEMS: HabitItem[] = [
     }],
   },
   {
-    id: 'H2-08', module: 2, kind: 'choice', title: '眼睛看前面的路',
+    id: 'H2-08', module: 2, kind: 'sort', title: '眼睛看前面的路',
     scenario: '小明走在小区里，前面有一辆小车停在路边。',
     visual: ['👀', '🚶'],
     steps: [{
-      question: '走路的时候，眼睛应该看哪里？',
-      options: ['看前面的路', '看天上的云', '低头看自己的脚尖'],
-      answer: 0,
+      question: '走路的时候，应该怎么做？把做法按顺序排一排。',
+      options: ['看到小车', '轻轻绕过去', '看前面的路'],
+      answer: [2, 0, 1],
       hint: '眼睛看前面的路，才不会撞到东西。',
       explain: '因为眼睛看前面的路，所以能看到小车，也不会撞到别人。',
     }],

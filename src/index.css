@@ -203,8 +203,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 .habit-match-col .option { margin: 0; }
 .habit-match-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 
-/* ---- 生活习惯小岛：吃饭小比赛 ---- */
-/* 计时行吸顶：进行中“还剩 X 秒 / 吃了 N 个”不滚出视野 */
+/* ---- 生活习惯小岛：慢慢吃饭（race） ---- */
+/* 进度行吸顶：进行中“慢慢嚼… / 吃了 N 个食物”不滚出视野（空间版同款吸顶） */
 .habit-race-timer {
   position: sticky; top: 0; z-index: 5;
   display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 12px;
@@ -215,7 +215,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 /* 食物两列网格（紧凑）：10 个食物 5 行，结算更靠近首屏 */
 .habit-race-foods { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .habit-race-foods .option { min-height: 60px; font-size: 20px; padding: 8px 6px; }
-/* 结算滚动到视野时，留出吸顶计时行的高度，不盖住星星 */
+/* 结算滚动到视野时，留出吸顶进度行的高度，不盖住星星 */
 [data-testid="habit-race-result"] { scroll-margin-top: 64px; }
 
 .feedback { border-radius: 22px; padding: 18px; margin: 12px 0; font-size: 20px; line-height: 1.8; }
@@ -567,6 +567,7 @@ button:focus-visible {
 .ladder-wrong-list { text-align: left; margin: 12px 0; }
 .ladder-wrong-item { border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-bottom: 10px; background: #f8fbff; }
 .ladder-wrong-item p { margin: 4px 0; }
+.ladder-wrong-item summary { cursor: pointer; }
 .ladder-wrong-item .bond-diagram { margin: 8px 0 0; }
 
 /* ---- 家长设置节 ---- */

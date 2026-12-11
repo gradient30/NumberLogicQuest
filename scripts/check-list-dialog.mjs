@@ -15,7 +15,7 @@
 // 第一项带 ▶ 下一道标记、已答题弱色）。
 // B2：岛题答对弹框（标题/讲解/⭐/下一题；题下无 inline 反馈残留；语音含讲解；
 // 点下一题进下一题、框关闭、0 报错）。
-// B3：岛题答错弹框（正确答案是 X + 错题本小字；无“重来一次”按钮；下一题后该题圆点
+// B3：岛题答错弹框（A1：首行只留“❌ 答错了”，答案由讲解尾句揭示 + 错题本小字；无“重来一次”按钮；下一题后该题圆点
 // 为第三态 wrong；岛屿记录 correct=false）。
 // B4：练功房答错弹框（“这道题会回到组末再练一次”小字；无重来按钮）。
 // B5：阶梯训练弹框出现、含讲解、主按钮下一题。
@@ -413,8 +413,9 @@ await clickOptionText(page, q.options[wrongIdx])
 await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000})
 assert((await dialogTitle(page)).includes('答错'), `标题应含“答错”，实际：${await dialogTitle(page)}`)
 const body = await dialogBody(page)
-assert(body.includes('正确答案是'), '框内应揭示正确答案')
-assert(body.includes(q.options[q.answer]), '框内正确答案应为原题正确答案')
+assert(body.includes('❌ 答错了'), '答错框首行应为“❌ 答错了”（A1）')
+assert(!body.includes('正确答案是'), '答错框不应再写“正确答案是 X”（A1 去重）')
+assert(body.includes(q.options[q.answer]), '框内正确答案应由讲解尾句揭示（A1）')
 assert(body.includes('错题本'), '框内应有错题本小字')
 assert((await page.locator('[data-testid="result-dialog-retry"]').count()) === 0, '岛题答错框不应有“重来一次”按钮（设计 §3-1）')
 await page.locator('[data-testid="result-dialog-next"]').click()
