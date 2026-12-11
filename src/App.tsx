@@ -2269,7 +2269,8 @@ export default function App() {
   const dialogOpen = mathDialogOpen || magicDialogOpen || habitDialogOpen
 
   // 数学侧框内结论的朗读段落 = pickOption 读过的反馈段落，一字不改（§4）：
-  // 答对 [选择了X, 表扬语, 讲解]（岛题/错题重练追加“加 1 颗星星”），
+  // 答对 [选择了X, 表扬语, 讲解]（岛题/错题重练追加“加 1 颗星星”；预览下不追加——
+  // 只看不记分，不显示也不读），
   // 答错 [选择了X, 再想一想。, 答错了，正确答案是 X。, 讲解]。
   // 新增小字（错题本/组末重练）只显示、不朗读——不进这个段表。
   function mathFeedbackSegments(): string[] {
@@ -2281,7 +2282,7 @@ export default function App() {
         ...head,
         stripEmoji(praise),
         quizQ.explain,
-        ...(view.name === 'practice-quiz' || view.name === 'ladder-quiz' ? [] : ['加 1 颗星星']),
+        ...(preview || view.name === 'practice-quiz' || view.name === 'ladder-quiz' ? [] : ['加 1 颗星星']),
       ]
     }
     return [...head, '再想一想。', `答错了，正确答案是 ${quizQ.options[quizQ.answer]}。`, quizQ.explain]
@@ -2335,7 +2336,8 @@ export default function App() {
     const head = pickedText ? [pickedText] : []
     if (i === quizQ.answer) {
       // 新版讲解不以“答对”开头，表扬语直接从中性 PRAISES 里抽，不再过滤；
-      // 朗读后缀与显示行统一为中性“加 1 颗星星”（练功房/阶梯不设星星，不读不显示后缀）。
+      // 朗读后缀与显示行统一为中性“加 1 颗星星”（练功房/阶梯不设星星，不读不显示后缀；
+      // 预览下同样不读不显示——只看不记分）。
       const newPraise = PRAISES[Math.floor(Math.random() * PRAISES.length)]
       setSolved(true)
       setPraise(newPraise)
@@ -2365,7 +2367,7 @@ export default function App() {
             ...head,
             stripEmoji(newPraise),
             quizQ.explain,
-            ...(isPractice || isLadder ? [] : ['加 1 颗星星']),
+            ...(preview || isPractice || isLadder ? [] : ['加 1 颗星星']),
           ],
           { onEnd: () => setSpeaking(false) },
         )
@@ -4835,7 +4837,7 @@ export default function App() {
               {bondDiagram && (
                 <BondDiagram data={bondDiagram} color={isLadderQuiz ? ladderColor : (practiceGroupMeta?.color ?? '#ff922b')} label="分解图" />
               )}
-              {!isPracticeQuiz && !isLadderQuiz && <div className="stars-earned">⭐ 加 1 颗星星</div>}
+              {!isPracticeQuiz && !isLadderQuiz && !preview && <div className="stars-earned">⭐ 加 1 颗星星</div>}
               {/* 错题重练答对小字（设计 §2.4）：只显示、不朗读；预览下记录本来就不更新，故不显示。 */}
               {isWrongReview && !preview && <div className="result-dialog-note">记录已更新</div>}
             </div>

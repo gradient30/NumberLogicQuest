@@ -30,6 +30,8 @@
 // B12：语音——框打开自动读结论（含讲解）；“再听一遍”重读；点主按钮先停读（旧讲解
 // 不再出现）；全程 0 页面报错。
 // B13：无残留——弹框关闭后做题页无.feedback inline 块；习惯 chips 每题恰好一次（B1 已断言）。
+// 失败快照（2026-12-10 残留清理）：任一项 FAIL 写 /tmp/list-dialog-fail-<项>-<pid>.json
+// （浏览器用例另有 .page.json 页面状态 + .png 截图），见 check() 上方注释。
 import { createServer} from 'node:http'
 import { readFileSync, existsSync, readdirSync, statSync, writeFileSync} from 'node:fs'
 import { execSync} from 'node:child_process'
@@ -76,18 +78,50 @@ const MOCK_VOICES = [
 ]
 
 const results = []
+// ---------- 失败项快照（2026-12-10 残留清理 P1-4）：任一项 FAIL 时写出快照到 /tmp，
+// 含哪一项、报错、页面状态（URL/标题/可见文本摘要/弹框是否打开/溢出尺寸）与截图，
+// 供下次定位抖动（如曾出现一次未复现的 16/17）。断言失败由 assert() 登记，浏览器用例
+// 的 finally 关页前（页面仍活着）由 newPage 包裝的 ctx.close() 先拍快照；静态用例与
+// 非断言异常（超时等）只有 check() catch 里的 JSON 摘要，无截图。
+let currentCheck = ''
+let lastCheckError = null
+let lastPageSnapshot = ''
+function failSlug(name) { return name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) }
+function failBase(name) { return path.join('/tmp', `list-dialog-fail-${failSlug(name)}-${process.pid}`) }
+async function writePageSnapshot(page, err) {
+const base = failBase(err.check)
+try {
+const state = await page.evaluate(() => ({
+url: location.href,
+title: document.title,
+bodyText: document.body ? document.body.innerText.slice(0, 2000) : '',
+dialogOpen: !!document.querySelector('[data-testid="result-dialog"]'),
+scrollWidth: document.documentElement.scrollWidth,
+innerWidth: window.innerWidth,
+}))
+try { await page.screenshot({ path: `${base}.png` }) } catch {}
+writeFileSync(`${base}.page.json`, JSON.stringify({ check: err.check, message: err.message, time: new Date().toISOString(), state, screenshot: `${base}.png` }, null, 2))
+lastPageSnapshot = base
+console.log(` [snapshot] ${base}.page.json + ${base}.png`)
+} catch (e) { console.log(` [snapshot failed] ${e.message}`) }
+}
 async function check(name, fn) {
+currentCheck = name
+lastCheckError = null
+lastPageSnapshot = ''
 try {
 const detail = await fn()
 results.push({ name, ok: true, detail})
 console.log(`PASS ${name}${detail? ' — ' + detail: ''}`)
 } catch (e) {
+const snap = { check: name, message: e.message, time: new Date().toISOString(), pageSnapshot: lastPageSnapshot || null }
+try { writeFileSync(`${failBase(name)}.json`, JSON.stringify(snap, null, 2)) } catch {}
 results.push({ name, ok: false, detail: e.message})
-console.log(`FAIL ${name} — ${e.message}`)
+console.log(`FAIL ${name} — ${e.message} [snapshot ${failBase(name)}.json${lastPageSnapshot ? ' + ' + lastPageSnapshot + '.page.json/.png' : ''}]`)
 }
 }
 function assert(cond, msg) {
-if (!cond) throw new Error(msg)
+if (!cond) { lastCheckError = { check: currentCheck, message: msg }; throw new Error(msg) }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -226,6 +260,13 @@ console.log(`Firefox: ${exe?? '(playwright 默认)'}`)
 async function newPage({ viewport, preset = {}} = {}) {
 const ctx = await browser.newContext({...(viewport? { viewport}: {})})
 const page = await ctx.newPage()
+// 失败快照：用例 finally 调 ctx.close() 时页面仍活着；若本项已有断言失败，先拍
+// 页面快照（状态 + 截图）再关页；成功用例不拍。
+const origClose = ctx.close.bind(ctx)
+ctx.close = async () => {
+if (lastCheckError) { try { await writePageSnapshot(page, lastCheckError) } catch {} }
+await origClose()
+}
 for (const [k, v] of Object.entries(preset)) {
 await page.addInitScript(
 `window.localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`,
@@ -637,8 +678,15 @@ await gotoHome(page)
 const before = await snapshotKeys(page, keys)
 await openIsland(page, 1)
 let q = await currentMathQuestion(page)
+const sp0 = await spokenCount(page)
 await clickOptionText(page, q.options[q.answer])
 await page.waitForSelector('[data-testid="result-dialog"]', { timeout: 5000})
+// 预览下答对框不显示、不读“⭐ 加 1 颗星星”（2026-12-10 残留清理对齐空间版；
+// 非预览仍显示/读，由 B2 断言 body 含 ⭐）。
+assert((await page.locator('[data-testid="result-dialog"] .stars-earned').count()) === 0, '预览下答对框不应显示“⭐ 加 1 颗星星”行')
+await page.waitForFunction((n) => (window.__spoken?? []).length > n, sp0, { timeout: 5000})
+const spokenPv = (await spokenTexts(page)).slice(sp0)
+assert(!spokenPv.some((t) => t.includes('加 1 颗星星')), `预览下答对框不应朗读“加 1 颗星星”，实际：${JSON.stringify(spokenPv)}`)
 await page.locator('[data-testid="result-dialog-next"]').click()
 await sleep(300)
 // 做题页无顶部导航：先点左上返回回首页，再走导航（直接点 nav 会超时）。
