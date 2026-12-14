@@ -675,6 +675,8 @@ button:focus-visible {
 .option-avatar { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; border: 2px solid #dbeafe; background: #fff; display: block; }
 /* 复合选项地点小图标（2026-12-10，方案 C）：人名+地点复合选项，头像在上、文字在中、地点 emoji 在下；不读 */
 .option-place-emoji { font-size: 30px; line-height: 1; }
+/* 地点/活动场景图（第 4 批，2026-12-11）：选项卡片内、文字上方；地点图 3:2、活动图方形，统一 96px 宽 */
+.option-scene { width: 96px; max-width: 100%; height: auto; border-radius: 14px; display: block; }
 /* 选项位置牌（与空间版 OPT_ICONS 一致）：左置 keycap，图标跟显示位置不跟内容。
    只在数学做题卡（排除习惯卡 data-testid="habit-quiz"）与魔法卡里出现；习惯岛选项不动。 */
 .quiz-card:not([data-testid='habit-quiz']) .options .option,

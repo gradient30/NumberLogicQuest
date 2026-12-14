@@ -46,6 +46,7 @@ import type { EquationDisplay } from './data/equation'
 import { avatarUrlFor } from './data/mathAvatars'
 // 数学侧复合选项地点（2026-12-10，方案 C：人名+地点复合选项配头像+地点小图标），只动显示层
 import { parseCompoundOption } from './data/mathPlaces'
+import { sceneUrlFor } from './data/mathScenes'
 // 练功房三步引导（2026-12-08）：第 3 组凑十 / 第 4 组破十，只读推导，不改题库；
 // 推导失败返回 error，调用方不显示引导、走原流程。
 import { makeTenSongLine, tryDeriveThreeStep } from './data/threeStep'
@@ -710,8 +711,23 @@ function parseMoneyDenoms(text: string): MoneyDenom[] | null {
 // （字母只在打印清单里），这里是新增位置牌。
 const MATH_OPT_ICONS = ['🐰', '🐶', '🐱', '🐼']
 
-// 选项配图总入口：只给裸文字选项配图；已带 emoji 前缀 / 纯 emoji 的只显示原文。
+// 选项配图总入口：地点/活动场景图（第 4 批）先行——这类选项都带 emoji 前缀，
+// 须在 emoji 守门之前按归一化文字精确匹配；其余只给裸文字选项配图，
+// 已带 emoji 前缀 / 纯 emoji 的只显示原文。
 function OptionArt({ text }: { text: string }) {
+  // 地点/活动场景图（第 4 批，2026-12-11）：图在选项卡片内、文字上方（同头像方案 A 结构），
+  // 文字保留原文（含 emoji 前缀）；加载失败只剩文字、卡片不空白；场景图不读。
+  // 复合选项（“乐乐，椰子岛”）整句不在场景表中，不会误配，方案 C 不受影响。
+  const scene = sceneUrlFor(text)
+  if (scene) {
+    return (
+      <span className="option-art">
+        <img className="option-scene" src={scene} alt="" aria-hidden="true"
+          onError={(e) => { e.currentTarget.style.display = 'none' }} />
+        <span className="option-art-label">{text}</span>
+      </span>
+    )
+  }
   const stripped = stripEmoji(text)
   if (stripped !== text || stripped === '') return <span className="option-art-label">{text}</span>
   // 复合选项（方案 C）：人名+地点，如“阿宝，椰子岛”——头像在上、文字在中、地点小图标在下；
